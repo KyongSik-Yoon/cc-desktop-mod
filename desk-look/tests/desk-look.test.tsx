@@ -2329,12 +2329,17 @@ test('떠 있는 세션 읽기와 묶음 기본 접힘', KO, () => {
       { pid: 1, kind: 'interactive', sessionId: 'win-1', status: 'idle' },
       { pid: 2, id: '183ecfa3', kind: 'background', sessionId: 'bg-1', status: 'busy', state: 'running' },
       { pid: 3, id: 'aa', kind: 'background', sessionId: 'bg-2', status: 'waiting' },
+      // 무엇을 기다리는지(waitingFor, 2.1.333)는 기다릴 때만 남긴다
+      { pid: 4, kind: 'interactive', sessionId: 'win-2', status: 'waiting', waitingFor: 'permission prompt' },
+      { pid: 5, kind: 'interactive', sessionId: 'win-3', status: 'busy', waitingFor: 'permission prompt' },
     ]),
   )
   expect(live).toEqual({
     'win-1': { kind: 'interactive', job: null, status: 'idle' },
     'bg-1': { kind: 'background', job: '183ecfa3', status: 'busy' },
     'bg-2': { kind: 'background', job: 'aa', status: 'waiting' },
+    'win-2': { kind: 'interactive', job: null, status: 'waiting', waitingFor: 'permission prompt' },
+    'win-3': { kind: 'interactive', job: null, status: 'busy' },
   })
   expect(liveSessionsOf('')).toEqual({})
   const panes = JSON.stringify({ result: { panes: [{ pane_id: 'w1:p1', tab_id: 'w1:t1', workspace_id: 'w1', agent_session: { value: 'win-1' } }, { pane_id: 'w2:p1', tab_id: 'w2:t1', workspace_id: 'w2' }] } })
@@ -2355,11 +2360,13 @@ test('세션 패널: 다른 폴더는 접힘, z 로 모두 펴기, 칩, 떠 있�
     [id(2)]: record('/home/u/repo', '일하는 백그라운드'),
     [id(3)]: record('/home/u/repo', '다른 창 세션'),
     [id(4)]: record('/home/u/other', '다른 폴더 세션'),
+    [id(5)]: record('/home/u/repo', '권한 묻는 창'),
   }
   const agents = [
     { pid: 1, id: 'job1', kind: 'background', sessionId: id(1), status: 'idle' },
     { pid: 2, id: 'job2', kind: 'background', sessionId: id(2), status: 'busy' },
     { pid: 3, kind: 'interactive', sessionId: id(3), status: 'busy' },
+    { pid: 5, kind: 'interactive', sessionId: id(5), status: 'waiting', waitingFor: 'permission prompt' },
   ]
   const ran: string[][] = []
   const resumed: string[] = []
@@ -2412,6 +2419,8 @@ test('세션 패널: 다른 폴더는 접힘, z 로 모두 펴기, 칩, 떠 있�
   expect(drawn).toContain('백그라운드')
   expect(drawn).toContain('작업 중')
   expect(drawn).toContain('다른 창')
+  // 다른 창의 세션이 무엇을 기다리면 칩에 붙인다
+  expect(drawn).toContain(' · 다른 창 · 권한 확인 대기')
   await pane.press({ key: 'sessions-fold-all' })
   drawn = JSON.stringify(await pane.drawn())
   expect(drawn).not.toContain('쉬는 백그라운드')
@@ -6460,6 +6469,9 @@ describe('/desk-monitor 패널', () => {
       startTicks: 99,
     })
     expect(sessionFileOf('{"pid":7,"sessionId":"abc","cwd":"/w/repo","status":"starting","procStart":"99"}')).toMatchObject({ name: 'repo', status: 'idle' })
+    // 기다리는 세션은 무엇을 기다리는지도(waitingFor), 기다리지 않으면 버린다
+    expect(sessionFileOf('{"pid":7,"sessionId":"abc","cwd":"/w/repo","status":"waiting","waitingFor":"permission prompt","procStart":"99"}')).toMatchObject({ status: 'waiting', waitingFor: 'permission prompt' })
+    expect(sessionFileOf('{"pid":7,"sessionId":"abc","cwd":"/w/repo","status":"busy","waitingFor":"permission prompt","procStart":"99"}')).not.toHaveProperty('waitingFor')
     expect(sessionFileOf('{"sessionId":"abc","procStart":"99"}')).toBeNull()
     expect(sessionFileOf('{"pid":7,"sessionId":"abc"}')).toBeNull()
     expect(sessionFileOf('not json')).toBeNull()
@@ -6538,7 +6550,7 @@ describe('/desk-monitor 패널', () => {
       const path = String((e as { path?: string }).path ?? e)
       reads.push(path)
       if (path === '/home/u/.claude/sessions/100.json') return { value: '{"pid":100,"sessionId":"s-self","cwd":"/home/u/repo","status":"busy","procStart":"11","name":"이 세션"}' } as never
-      if (path === '/home/u/.claude/sessions/200.json') return { value: '{"pid":200,"sessionId":"s-other","cwd":"/w/other","status":"idle","procStart":"22","name":"다른 세션"}' } as never
+      if (path === '/home/u/.claude/sessions/200.json') return { value: '{"pid":200,"sessionId":"s-other","cwd":"/w/other","status":"waiting","waitingFor":"permission prompt","procStart":"22","name":"다른 세션"}' } as never
       // 300 은 끝나고 pid 를 다른 프로세스가 물려받았다(시작 시각이 다름)
       if (path === '/home/u/.claude/sessions/300.json') return { value: '{"pid":300,"sessionId":"s-gone","cwd":"/w","status":"idle","procStart":"33","name":"끝난 세션"}' } as never
       if (path === '/proc/self/stat') return { value: stat(100, 'claude', [0, 0, 0, 0], 11, 1) } as never
@@ -6569,6 +6581,8 @@ describe('/desk-monitor 패널', () => {
     expect(drawn).toContain('이 세션')
     expect(drawn).toContain('다른 세션')
     expect(drawn).not.toContain('끝난 세션')
+    // 기다리는 세션은 무엇을 기다리는지 보인다(세션 파일의 waitingFor)
+    expect(drawn).toContain(' · 권한 확인 대기')
     // 트리 합: 본체 1000·자식 100·손자 10 페이지(×4096 = 1110 × 1MB), 첫 표본이라 CPU 는 모른다
     expect(drawn).toContain('1.1GB')
     expect(drawn).toContain('claude 1000MB · 프로세스 3개')

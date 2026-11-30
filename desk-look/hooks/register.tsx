@@ -4729,7 +4729,7 @@ export const register: Register = (on, options) => {
     const chartWidth = Math.max(8, Math.min(CHART_CELLS, e.props.bodyColumns - labelWidth - valueWidth - 4))
     const label = (path: string) => (home && path.startsWith(home) ? `~${path.slice(home.length)}` : path)
     const status = (session: MonitorSession) =>
-      session.status === 'busy' ? ([T.liveBusy, COLORS.clay] as const) : session.status === 'waiting' ? ([T.liveWaiting, COLORS.warning] as const) : ([T.monitorIdle, COLORS.muted] as const)
+      session.status === 'busy' ? ([T.liveBusy, COLORS.clay] as const) : session.status === 'waiting' ? ([T.waitingOn(session.waitingFor), COLORS.warning] as const) : ([T.monitorIdle, COLORS.muted] as const)
     const minutes = Math.round((MONITOR_POINTS * MONITOR_TICK) / 60_000)
 
     return paneJumps($, els, e, (
@@ -4815,8 +4815,10 @@ export const register: Register = (on, options) => {
       const state = live[entry.id]
       if (!state || entry.id === current) return null
       if (folds[`take:${entry.id}`]) return <Text color={COLORS.warning}>{` ${T.takeConfirm}`}</Text>
-      if (state.kind === 'interactive') return <Text color={COLORS.muted}>{` · ${T.liveElsewhere}`}</Text>
-      const [label, color] = state.status === 'busy' ? [T.liveBusy, COLORS.clay] : state.status === 'waiting' ? [T.liveWaiting, COLORS.warning] : [T.liveIdle, COLORS.muted]
+      // 다른 창의 세션이 무엇을 기다리면 그것도 붙인다(그 창으로 가야 답할 수 있다).
+      if (state.kind === 'interactive')
+        return state.status === 'waiting' ? <Text color={COLORS.warning}>{` · ${T.liveElsewhere} · ${T.waitingOn(state.waitingFor)}`}</Text> : <Text color={COLORS.muted}>{` · ${T.liveElsewhere}`}</Text>
+      const [label, color] = state.status === 'busy' ? [T.liveBusy, COLORS.clay] : state.status === 'waiting' ? [T.waitingOn(state.waitingFor), COLORS.warning] : [T.liveIdle, COLORS.muted]
       return <Text color={color}>{` · ${label}`}</Text>
     }
 

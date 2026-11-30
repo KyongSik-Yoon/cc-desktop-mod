@@ -1,6 +1,6 @@
 {
   "name": "desk-slack",
-  "version": "0.82.2",
+  "version": "0.83.0",
   "engines": {
     "claude-code": ">=2.1.333"
   },

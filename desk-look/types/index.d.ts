@@ -115,7 +115,7 @@ export type PreviewFile = { path: string; text: string; error?: string }
 export type SessionEntry = { id: string; updatedAt: number; cwd: string; title: string }
 
 // 지금 떠 있는 세션 하나(`claude agents --json` 의 pid 있는 항목). job 은 백그라운드 세션의 짧은 id(attach·stop 이 받는 것).
-export type LiveSession = { kind: 'background' | 'interactive'; job: string | null; status: 'busy' | 'idle' | 'waiting' }
+export type LiveSession = { kind: 'background' | 'interactive'; job: string | null; status: 'busy' | 'idle' | 'waiting'; waitingFor?: string }
 
 // 컨텍스트 칩·패널: $.session.usage() 에서 그릴 것만 옮겨 둔 것. at 은 읽은 시각(ms).
 export type UsageInfo = {
