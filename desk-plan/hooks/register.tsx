@@ -64,7 +64,7 @@ async function openReplyPipe($: EngineInterface): Promise<string> {
   if (dir === '') return ''
   const piped = await $.process.run(['mkfifo', `${dir}/answer`], { timeoutMs: 3000 }).catch(() => null)
   if (piped?.exitCode === 0) return dir
-  await $.process.run(['rm', '-rf', dir], { timeoutMs: 3000 }).catch(() => undefined)
+  await $.fs.remove(dir).catch(() => undefined)
   return ''
 }
 
@@ -90,7 +90,9 @@ async function awaitReply($: EngineInterface, signal: AbortSignal, dir: string):
     }
   }
   signal.removeEventListener('abort', onAbort)
-  await $.process.run(['rm', '-rf', dir], { timeoutMs: 3000 }).catch(() => undefined)
+  // 파이프를 지우고 빈 폴더를 지운다($.fs.remove 는 한 이름씩, 빈 폴더만).
+  await $.fs.remove(`${dir}/answer`).catch(() => undefined)
+  await $.fs.remove(dir).catch(() => undefined)
   return answered
 }
 
@@ -116,7 +118,7 @@ async function markWaiting($: EngineInterface, dir: string): Promise<string> {
 }
 
 async function clearWaiting($: EngineInterface, path: string) {
-  if (path !== '') await $.process.run(['rm', '-f', path], { timeoutMs: 3000 }).catch(() => undefined)
+  if (path !== '') await $.fs.remove(path).catch(() => undefined)
 }
 
 async function replyPlan($: EngineInterface, dir: string, payload: PlanReply) {

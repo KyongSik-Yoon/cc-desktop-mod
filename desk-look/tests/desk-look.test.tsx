@@ -2552,7 +2552,15 @@ test('질문 카드: 도구 호출 → 입력창 위 카드 → 버튼 → 결�
     const { Text } = $.ui.resolve(e)
     return <Text>engine-band</Text>
   })
+  const programs: string[] = []
+  const removed: string[] = []
+  // 파이프와 임시 폴더는 $.fs.remove 로 지운다(2.1.333). rm 을 부르지 않는다.
+  on('fs.remove', ($, e) => {
+    removed.push(e.path)
+    return { value: undefined } as never
+  })
   on('process.run', async ($, e) => {
+    programs.push(e.argv[0] ?? '')
     const done = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
     if (e.argv[0] === 'mktemp') return done('/tmp/ask-test\n')
     // 훅은 파이프를 cat 으로 읽으며 기다리고, 카드는 tee 로 답을 넣는다
@@ -2598,6 +2606,9 @@ test('질문 카드: 도구 호출 → 입력창 위 카드 → 버튼 → 결�
   await band.press({ key: key ?? '' })
   const result = (await call) as { result?: { answers?: Record<string, string> } }
   expect(result.result?.answers).toEqual({ '어느 쪽?': '오른쪽' })
+  // 답을 받으면 파이프, 그다음 빈 폴더를 지운다
+  expect(removed).toEqual(['/tmp/ask-test/answer', '/tmp/ask-test'])
+  expect(programs).not.toContain('rm')
   // 엔진 창이 보내던 알림을 카드가 대신 보낸다
   expect(notified).toEqual([{ text: '어느 쪽?', title: 'Claude 질문' }])
   // 선택지 설명은 버튼 안에 들어가 줄 전체가 눌린다
