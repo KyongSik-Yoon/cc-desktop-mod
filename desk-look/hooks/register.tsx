@@ -1461,6 +1461,8 @@ async function openPr($: EngineInterface) {
 
 // PR 패널의 머지: Revert 처럼 5초 안에 두 번 눌러야 한다. 누른 순간 패널이 보여 준 PR(head 커밋)로 머지하고
 // 결과를 알린 뒤 다시 읽는다. 도는 체크가 있으면 통과하면 머지되게 건다.
+// "머지하는 중" 은 알림 줄(place: 'bar')에 key 로 두고 결과가 같은 자리를 바꿔 끼운다(2.1.333): 머지가 길어도
+// 안내가 먼저 사라지지 않고, 안내와 결과가 따로 쌓이지 않는다. 안내는 gh·glab 이 끝날 시간(MERGE_MS)보다 오래 둔다.
 const MERGE_ARM_MS = 5000
 let merging = false
 
@@ -1475,10 +1477,10 @@ async function mergeFromPane($: EngineInterface, info: PrInfo, action: MergeActi
   if (merging) return
   merging = true
   try {
-    $.ui.toast(T.merging(prRef(info)))
+    $.ui.toast(T.merging(prRef(info)), { place: 'bar', key: 'desk-pr-merge', timeoutMs: MERGE_MS + 5000 })
     const result = await mergePr($, info, action)
-    if (!result.ok) $.ui.toast(T.mergeFailed(result.error))
-    else $.ui.toast([result.merged ? T.merged(prRef(info)) : T.autoMergeSet(prRef(info)), result.note].filter(Boolean).join(' · '))
+    const said = !result.ok ? T.mergeFailed(result.error) : [result.merged ? T.merged(prRef(info)) : T.autoMergeSet(prRef(info)), result.note].filter(Boolean).join(' · ')
+    $.ui.toast(said, { place: 'bar', key: 'desk-pr-merge', timeoutMs: 8000 })
   } finally {
     merging = false
   }
@@ -5732,6 +5734,8 @@ export function askHint(question: { kind: string; multiSelect: boolean }): strin
 
 // 질문 카드(입력창 위 띠). 묻는 상태와 도구 호출 훅은 ask.tsx, 그리기와 버튼은 여기($ 는 파일을 넘지 못한다).
 // 답은 기다리는 cat 의 파이프(answer)에 tee 로 넘긴다(ask.tsx).
+// $.fs.write 로 쓰지 않는다(2.1.333 실측): 파이프에 그대로 쓰지만 읽는 cat 이 없으면 끝나지 않고 멈추며 시간 제한이 없다.
+// 훅이 끝난 뒤 늦게 누른 답이 엔진의 파일 작업을 영영 붙잡지 않도록 3초 제한이 있는 tee 를 쓴다.
 async function replyAsk($: EngineInterface, dir: string, payload: AskReply) {
   await $.process.run(['tee', `${dir}/answer`], { stdin: JSON.stringify(payload), timeoutMs: 3000 })
 }

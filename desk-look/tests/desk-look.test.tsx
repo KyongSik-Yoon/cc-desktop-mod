@@ -4573,6 +4573,12 @@ test('/desk-pr 패널의 머지: 두 번 눌러야 하고, 머지한 뒤 다시 
   await pane.press({ key: 'pr-merge' })
   expect(merged).toBe(1)
   expect(toasts.join('\n')).toContain('MR !7 을 머지했어요')
+  // 머지하는 중 안내는 알림 줄에 key 로 두고, 결과가 같은 key 로 그 자리를 바꿔 끼운다(2.1.333 place·key)
+  const lines = toasts.map(text => JSON.parse(text) as { text: string; place?: string; key?: string; timeoutMs?: number })
+  expect(lines.map(line => line.text)).toEqual(['MR !7 머지하는 중…', 'MR !7 을 머지했어요'])
+  expect(lines.every(line => line.place === 'bar' && line.key === 'desk-pr-merge')).toBe(true)
+  // 안내는 gh·glab 이 끝날 때까지(30초) 남는다
+  expect(lines[0]?.timeoutMs).toBeGreaterThan(30_000)
   expect(await pane.find({ type: 'Button', key: 'pr-merge' })).toBeUndefined()
   await pane.unmount()
 })
