@@ -15,7 +15,8 @@ const CLK_TCK = 100
 const PAGE_BYTES = 4096
 
 export type MonitorStatus = 'busy' | 'waiting' | 'idle'
-export type MonitorSession = { pid: number; sessionId: string; name: string; cwd: string; status: MonitorStatus; startTicks: number }
+// waitingFor: 기다리는 세션이 무엇을 기다리는지(엔진이 status 와 함께 적는다, 2.1.333). 기다리지 않으면 없다.
+export type MonitorSession = { pid: number; sessionId: string; name: string; cwd: string; status: MonitorStatus; waitingFor?: string; startTicks: number }
 
 // ~/.claude/sessions/<pid>.json 하나. procStart 는 /proc/<pid>/stat 의 시작 시각(부팅 뒤 틱)이라
 // 같은 pid 를 다른 프로세스가 물려받았는지 가린다. 이름이 없으면 작업 폴더 이름.
@@ -27,7 +28,7 @@ export function sessionFileOf(json: string): MonitorSession | null {
     return null
   }
   if (!row || typeof row !== 'object') return null
-  const { pid, sessionId, cwd, name, status, procStart } = row
+  const { pid, sessionId, cwd, name, status, waitingFor, procStart } = row
   const startTicks = Number(procStart)
   if (typeof pid !== 'number' || typeof sessionId !== 'string' || !Number.isFinite(startTicks)) return null
   const folder = typeof cwd === 'string' ? cwd : ''
@@ -37,6 +38,7 @@ export function sessionFileOf(json: string): MonitorSession | null {
     cwd: folder,
     name: typeof name === 'string' && name !== '' ? name : folder.split('/').filter(Boolean).at(-1) || sessionId.slice(0, 8),
     status: status === 'busy' || status === 'waiting' ? status : 'idle',
+    ...(status === 'waiting' && typeof waitingFor === 'string' && waitingFor !== '' ? { waitingFor } : {}),
     startTicks,
   }
 }

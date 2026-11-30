@@ -71,8 +71,8 @@ Pane commands run at once, even while Claude is working: no queueing, no stoppin
 - `/desk-pr`: the branch's pull request (GitHub, `gh`) or merge request (GitLab, `glab`), with a merge button
 - `/desk-preview [file]`: Markdown preview
 - `/desk-context`: context breakdown, cache, cost and usage limits
-- `/desk-sessions`: recent sessions by project, with search; switch to one
-- `/desk-monitor`: CPU and memory graphs per running Claude session (Linux)
+- `/desk-sessions`: recent sessions by project, with search; switch to one. A session open in another window shows what it waits on, such as a permission prompt
+- `/desk-monitor`: CPU and memory graphs per running Claude session, with what a waiting one waits on (Linux)
 - `/desk-fold`: fold the panes away and bring them back
 - `/desk-quote`: put the text you selected into the prompt as a `>` quote
 - `/desk-update`: update desk-look and its sibling plugins

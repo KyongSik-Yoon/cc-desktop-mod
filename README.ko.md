@@ -71,8 +71,8 @@ Claude 가 한 턴에 쓴 마크다운 문서는 턴이 끝나면 미리보기 �
 - `/desk-pr`: 지금 브랜치의 PR(GitHub, `gh`)·MR(GitLab, `glab`)과 머지 버튼
 - `/desk-preview [파일]`: 마크다운 미리보기
 - `/desk-context`: 컨텍스트 내역, 캐시, 비용, 사용 한도
-- `/desk-sessions`: 프로젝트별 최근 세션과 검색, 세션 이동
-- `/desk-monitor`: 떠 있는 Claude 세션마다 CPU·메모리 그래프(리눅스)
+- `/desk-sessions`: 프로젝트별 최근 세션과 검색, 세션 이동. 다른 창에서 열린 세션이 권한 확인 등을 기다리면 칩에 보여 줍니다
+- `/desk-monitor`: 떠 있는 Claude 세션마다 CPU·메모리 그래프와, 기다리는 세션이 무엇을 기다리는지(리눅스)
 - `/desk-fold`: 패널을 접었다가 다시 펴기
 - `/desk-quote`: 마우스로 고른 글을 `>` 인용으로 입력창에 넣기
 - `/desk-update`: desk-look 과 형제 플러그인을 최신 버전으로

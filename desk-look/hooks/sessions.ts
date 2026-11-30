@@ -77,7 +77,8 @@ export function liveSessionsOf(json: string): Record<string, LiveSession> {
   for (const row of rows as Array<Record<string, unknown>>) {
     if (typeof row.pid !== 'number' || typeof row.sessionId !== 'string') continue
     const status = row.status === 'busy' || row.status === 'waiting' ? row.status : 'idle'
-    live[row.sessionId] = { kind: row.kind === 'background' ? 'background' : 'interactive', job: typeof row.id === 'string' ? row.id : null, status }
+    const waitingFor = status === 'waiting' && typeof row.waitingFor === 'string' && row.waitingFor !== '' ? { waitingFor: row.waitingFor } : {}
+    live[row.sessionId] = { kind: row.kind === 'background' ? 'background' : 'interactive', job: typeof row.id === 'string' ? row.id : null, status, ...waitingFor }
   }
   return live
 }

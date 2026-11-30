@@ -112,7 +112,16 @@ const ko = {
   otherFolderCopied: (shell: string) => `다른 폴더의 세션이에요. 명령을 복사했어요: ${shell}`,
   otherFolder: (shell: string) => `다른 폴더의 세션이에요: ${shell}`,
   liveBusy: '작업 중',
-  liveWaiting: '응답 대기',
+  // 엔진이 세션 기록에 적는 waitingFor(2.1.333): 무엇을 기다리는지. 모르는 값은 응답 대기.
+  waitingOn: (what: string | undefined): string =>
+    ({
+      'permission prompt': '권한 확인 대기',
+      'input needed': '답 기다림',
+      'dialog open': '창에서 기다림',
+      'goal proposal': '목표 제안 대기',
+      'sandbox request': '샌드박스 요청 대기',
+      'worker request': '작업자 요청 대기',
+    })[what ?? ''] ?? '응답 대기',
   liveIdle: '백그라운드',
   liveElsewhere: '다른 창',
   takeConfirm: '다시 누르면 멈추고 가져와요',
@@ -457,7 +466,15 @@ const en: Strings = {
   otherFolderCopied: shell => `That session is in another folder. Copied the command: ${shell}`,
   otherFolder: shell => `That session is in another folder: ${shell}`,
   liveBusy: 'working',
-  liveWaiting: 'needs input',
+  waitingOn: what =>
+    ({
+      'permission prompt': 'needs permission',
+      'input needed': 'needs input',
+      'dialog open': 'dialog open',
+      'goal proposal': 'goal proposal',
+      'sandbox request': 'sandbox request',
+      'worker request': 'worker request',
+    })[what ?? ''] ?? 'needs input',
   liveIdle: 'background',
   liveElsewhere: 'open elsewhere',
   takeConfirm: 'press again to stop it and bring it here',

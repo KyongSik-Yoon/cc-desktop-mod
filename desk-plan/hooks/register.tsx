@@ -121,6 +121,8 @@ async function clearWaiting($: EngineInterface, path: string) {
   if (path !== '') await $.fs.remove(path).catch(() => undefined)
 }
 
+// $.fs.write 로 쓰지 않는다(2.1.333 실측): 파이프에 그대로 쓰지만 읽는 cat 이 없으면 끝나지 않고 멈추며 시간 제한이 없다.
+// 훅이 끝난 뒤 늦게 누른 답이 엔진의 파일 작업을 영영 붙잡지 않도록 3초 제한이 있는 tee 를 쓴다.
 async function replyPlan($: EngineInterface, dir: string, payload: PlanReply) {
   await $.process.run(['tee', `${dir}/answer`], { stdin: JSON.stringify(payload), timeoutMs: 3000 })
 }
