@@ -53,9 +53,13 @@ const world = (on: On, look: { lang?: string; ask?: unknown; promptOrigin?: stri
     seen.notified.push(JSON.stringify(e))
     return { value: undefined } as never
   })
+  // 표식·파이프·임시 폴더는 $.fs.remove 로 지운다(2.1.333)
+  on('fs.remove', ($, e) => {
+    seen.removed.push(e.path)
+    return { value: undefined } as never
+  })
   on('process.run', ($, e) => {
     seen.runs.push(e.argv[0] ?? '')
-    if (e.argv[0] === 'rm' && e.argv[1] === '-f') seen.removed.push(e.argv[2] ?? '')
     if (e.argv[0] === 'mktemp') return ok('/tmp/plan-card\n')
     if (e.argv[0] === 'cat') return ok(seen.reply)
     return ok()
@@ -85,7 +89,9 @@ test('계획 카드 훅: 승인은 입력 그대로 allow, 고칠 점은 거절 
   expect(seen.previews).toEqual([{ path: PATH, focus: false, n: 1 }])
   // 언어는 desk-look 을 따르고(auto), 엔진 창이 보내던 알림을 카드가 대신 보낸다
   expect(seen.notified).toEqual([JSON.stringify({ text: '빼기 추가', title: 'Claude 계획' })])
-  expect(seen.runs).toEqual(expect.arrayContaining(['mktemp', 'mkfifo', 'cat', 'rm']))
+  expect(seen.runs).toEqual(expect.arrayContaining(['mktemp', 'mkfifo', 'cat']))
+  expect(seen.runs).not.toContain('rm')
+  expect(seen.removed).toEqual(expect.arrayContaining(['/tmp/plan-card/answer', '/tmp/plan-card']))
 
   // 고칠 점: 도구는 돌지 않고, 모델은 고칠 점과 함께 다시 계획하라는 거절을 받는다
   seen.reply = JSON.stringify({ kind: 'revise', text: '테스트를 먼저 써 줘' })
@@ -137,13 +143,13 @@ test('계획 카드 훅: 기다리는 동안 표식을 두고 답하면 지운�
   expect(files).toHaveLength(1)
   expect(files[0]?.[0]).toBe('/run/user/1000/desk-look/waiting/s1.json')
   expect(JSON.parse(files[0]?.[1] ?? '')).toEqual({ v: 1, kind: 'plan', sessionId: 's1', fifo: '/tmp/plan-card/answer', since: 1_000, pane: '7' })
-  expect(removed).toEqual(['/run/user/1000/desk-look/waiting/s1.json'])
+  expect(removed.filter(path => path.endsWith('.json'))).toEqual(['/run/user/1000/desk-look/waiting/s1.json'])
 
   // 못 적으면 표식 없이 카드만: 지울 것도 없다
   isBroken = true
   await $.tool.call({ tool: 'ExitPlanMode', ...INPUT } as never)
   expect(seen.reached).toHaveLength(2)
-  expect(removed).toHaveLength(1)
+  expect(removed.filter(path => path.endsWith('.json'))).toHaveLength(1)
 })
 
 // 파이프에 쓰는 답은 표식 v1 의 약속이다(README): 다른 도구(예: Agent World)가 이 모양으로 쓴다. 바꾸려면 표식의 v 를 올린다.

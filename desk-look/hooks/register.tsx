@@ -1039,8 +1039,7 @@ function prChip(els: Els, $: EngineInterface, state: PrState | null) {
 }
 
 async function refreshDiff($: EngineInterface) {
-  const opts = { timeoutMs: 5000 }
-  const inside = await $.process.run(['git', 'rev-parse', '--is-inside-work-tree'], opts)
+  const inside = await $.process.run(['git', 'rev-parse', '--is-inside-work-tree'], { timeoutMs: 5000 })
   if (inside.exitCode !== 0) {
     const cwd = await $.session.cwd()
     await update($, repo, () => ({ name: cwd.split('/').pop() ?? cwd, branch: null, isRepo: false }))
@@ -1048,14 +1047,14 @@ async function refreshDiff($: EngineInterface) {
     return
   }
   const [top, branch, tracked, untracked] = await Promise.all([
-    $.process.run(['git', 'rev-parse', '--show-toplevel'], opts),
-    $.process.run(['git', 'rev-parse', '--abbrev-ref', 'HEAD'], opts),
-    $.process.run(['git', 'diff', 'HEAD', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/'], opts).then(ran => (ran.exitCode === 0 ? ran : $.process.run(['git', 'diff', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/'], opts))),
-    $.process.run(['git', 'ls-files', '--others', '--exclude-standard'], opts),
+    $.process.run(['git', 'rev-parse', '--show-toplevel'], { timeoutMs: 5000 }),
+    $.process.run(['git', 'rev-parse', '--abbrev-ref', 'HEAD'], { timeoutMs: 5000 }),
+    $.process.run(['git', 'diff', 'HEAD', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/'], { timeoutMs: 5000 }).then(ran => (ran.exitCode === 0 ? ran : $.process.run(['git', 'diff', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/'], { timeoutMs: 5000 }))),
+    $.process.run(['git', 'ls-files', '--others', '--exclude-standard'], { timeoutMs: 5000 }),
   ])
   // 새로 만든 파일은 `git diff HEAD` 에 안 잡힌다. 데스크톱처럼 보이도록 최대 20개까지 붙인다.
   const fresh = untracked.stdout.split('\n').filter(Boolean).slice(0, 20)
-  const freshDiffs = await Promise.all(fresh.map(path => $.process.run(['git', 'diff', '--no-index', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '--', '/dev/null', path], opts)))
+  const freshDiffs = await Promise.all(fresh.map(path => $.process.run(['git', 'diff', '--no-index', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '--', '/dev/null', path], { timeoutMs: 5000 })))
   const files = [
     ...parseDiff(tracked.stdout),
     ...freshDiffs.flatMap(ran => parseDiff(ran.stdout, true)),
@@ -1063,7 +1062,7 @@ async function refreshDiff($: EngineInterface) {
   // 이 세션이 고친 저장소 안 파일 중 git 이 무시하는 것은 git diff·ls-files 어디에도 안 잡힌다. 세션 기록으로 보이게 골라 둔다.
   const root = top.stdout.trim()
   const inRepo = root ? (await read($, sessionEdits)).map(edit => edit.path).filter(path => path.startsWith(`${root}/`)) : []
-  const ignored = inRepo.length ? (await $.process.run(['git', 'check-ignore', '--stdin'], { ...opts, stdin: `${inRepo.join('\n')}\n` })).stdout.split('\n').filter(Boolean) : []
+  const ignored = inRepo.length ? (await $.process.run(['git', 'check-ignore', '--stdin'], { timeoutMs: 5000, stdin: `${inRepo.join('\n')}\n` })).stdout.split('\n').filter(Boolean) : []
   await update($, repo, () => ({
     name: root.split('/').pop() ?? '',
     branch: branch.exitCode === 0 ? branch.stdout.trim() : null,
@@ -1609,15 +1608,14 @@ async function quoteSelection($: EngineInterface, answer = '') {
 
 // diff 패널의 브랜치·커밋 범위. 커밋 안 한 변경은 refreshDiff 의 diff 를 그대로 쓴다.
 async function findBase($: EngineInterface) {
-  const opts = { timeoutMs: 8000 }
-  const [originHead, state, view] = await Promise.all([$.process.run(['git', 'symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'], opts), read($, pr), read($, diffView)])
+  const [originHead, state, view] = await Promise.all([$.process.run(['git', 'symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'], { timeoutMs: 8000 }), read($, pr), read($, diffView)])
   // 사람이 고른 기준이 먼저, 그 브랜치가 없어졌으면 자동 후보로.
   const auto = baseCandidates(state?.pr?.base ?? null, originHead.exitCode === 0 ? originHead.stdout.trim() : null)
   const candidates = view.baseRef ? [view.baseRef, ...auto.filter(ref => ref !== view.baseRef)] : auto
   for (const ref of candidates) {
-    const found = await $.process.run(['git', 'rev-parse', '--verify', '--quiet', `${ref}^{commit}`], opts)
+    const found = await $.process.run(['git', 'rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { timeoutMs: 8000 })
     if (found.exitCode !== 0) continue
-    const base = await $.process.run(['git', 'merge-base', 'HEAD', ref], opts)
+    const base = await $.process.run(['git', 'merge-base', 'HEAD', ref], { timeoutMs: 8000 })
     if (base.exitCode === 0 && base.stdout.trim() !== '') return { ref, sha: base.stdout.trim() }
   }
   return null
@@ -1630,10 +1628,9 @@ async function toggleBases($: EngineInterface) {
     await update($, diffView, previous => ({ ...previous, bases: null }))
     return
   }
-  const opts = { timeoutMs: 5000 }
   const [refs, branch] = await Promise.all([
-    $.process.run(['git', 'for-each-ref', '--sort=-committerdate', '--count=40', '--format=%(refname)', 'refs/heads', 'refs/remotes'], opts).catch(() => null),
-    $.process.run(['git', 'rev-parse', '--abbrev-ref', 'HEAD'], opts).catch(() => null),
+    $.process.run(['git', 'for-each-ref', '--sort=-committerdate', '--count=40', '--format=%(refname)', 'refs/heads', 'refs/remotes'], { timeoutMs: 5000 }).catch(() => null),
+    $.process.run(['git', 'rev-parse', '--abbrev-ref', 'HEAD'], { timeoutMs: 5000 }).catch(() => null),
   ])
   const found = refs?.exitCode === 0 ? branchChoices(refs.stdout, branch?.exitCode === 0 ? branch.stdout.trim() : null) : []
   const now = view.base?.ref
@@ -1711,11 +1708,10 @@ async function refreshDiffView($: EngineInterface, scope?: DiffScope) {
     await update($, diffView, previous => ({ ...previous, scope: next }))
     return
   }
-  const opts = { timeoutMs: 8000 }
   const base = await findBase($)
   if (next === 'branch') {
     await refreshDiff($)
-    const ran = base ? await $.process.run(['git', 'diff', base.sha, '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/'], opts) : null
+    const ran = base ? await $.process.run(['git', 'diff', base.sha, '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/'], { timeoutMs: 8000 }) : null
     // 브랜치 전체에도 아직 git 에 없는 새 파일을 넣는다(커밋 안 한 변경 쪽에서 이미 읽었다)
     const fresh = (await read($, diff)).filter(file => file.isNew)
     const files = ran && ran.exitCode === 0 ? [...parseDiff(ran.stdout), ...fresh] : []
@@ -1723,8 +1719,8 @@ async function refreshDiffView($: EngineInterface, scope?: DiffScope) {
     return
   }
   const log = base
-    ? await $.process.run(['git', 'log', LOG_FORMAT, `-n${MAX_COMMITS}`, `${base.sha}..HEAD`], opts)
-    : await $.process.run(['git', 'log', LOG_FORMAT, `-n${MAX_COMMITS}`], opts)
+    ? await $.process.run(['git', 'log', LOG_FORMAT, `-n${MAX_COMMITS}`, `${base.sha}..HEAD`], { timeoutMs: 8000 })
+    : await $.process.run(['git', 'log', LOG_FORMAT, `-n${MAX_COMMITS}`], { timeoutMs: 8000 })
   const commits = log.exitCode === 0 ? parseCommits(log.stdout) : []
   // 목록에 남은 커밋만 펼친 채로 둔다
   const keep = new Set(commits.map(commit => commit.sha))
@@ -6044,7 +6040,7 @@ async function openReplyPipe($: EngineInterface): Promise<string> {
   if (dir === '') return ''
   const piped = await $.process.run(['mkfifo', `${dir}/answer`], { timeoutMs: 3000 }).catch(() => null)
   if (piped?.exitCode === 0) return dir
-  await $.process.run(['rm', '-rf', dir], { timeoutMs: 3000 }).catch(() => undefined)
+  await $.fs.remove(dir).catch(() => undefined)
   return ''
 }
 
@@ -6070,7 +6066,9 @@ async function awaitReply($: EngineInterface, signal: AbortSignal, dir: string):
     }
   }
   signal.removeEventListener('abort', onAbort)
-  await $.process.run(['rm', '-rf', dir], { timeoutMs: 3000 }).catch(() => undefined)
+  // 파이프를 지우고 빈 폴더를 지운다($.fs.remove 는 한 이름씩, 빈 폴더만).
+  await $.fs.remove(`${dir}/answer`).catch(() => undefined)
+  await $.fs.remove(dir).catch(() => undefined)
   return answered
 }
 
@@ -6096,7 +6094,7 @@ async function markWaiting($: EngineInterface, dir: string): Promise<string> {
 }
 
 async function clearWaiting($: EngineInterface, path: string) {
-  if (path !== '') await $.process.run(['rm', '-f', path], { timeoutMs: 3000 }).catch(() => undefined)
+  if (path !== '') await $.fs.remove(path).catch(() => undefined)
 }
 
 // AskUserQuestion 을 카드로 묻고, 고른 답을 도구 결과로 돌려준다.
