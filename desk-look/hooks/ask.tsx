@@ -49,10 +49,22 @@ export function waitingPath(runtimeDir: string | undefined, tmpDir: string | und
   return base === '' || !/^[\w-]+$/.test(sessionId) ? '' : `${base}/desk-look/waiting/${sessionId}.json`
 }
 
-export type Waiting = { kind: 'ask' | 'plan'; sessionId: string; dir: string; since: number; pid?: number; pane?: string; socket?: string }
+export type Waiting = { kind: 'ask' | 'plan'; sessionId: string; dir: string; since: number; pid?: number; pane?: string; socket?: string; questions?: readonly AskQuestion[] }
 
-export function waitingRecord({ kind, sessionId, dir, since, pid, pane, socket }: Waiting): string {
-  return JSON.stringify({ v: 1, kind, sessionId, fifo: `${dir}/answer`, since, ...(pid ? { pid } : {}), ...(pane ? { pane } : {}), ...(socket ? { socket } : {}) })
+// questions: 카드가 묻는 것. 이것이 있으면 다른 도구도 파이프에 답을 써도 된다는 약속이다(README, parseAskReply). 미리보기는 싣지 않는다.
+export function waitingRecord({ kind, sessionId, dir, since, pid, pane, socket, questions }: Waiting): string {
+  const asked = questions?.map(({ question, header, kind, description, options, multiSelect, min, max, unit }) => ({
+    question,
+    header,
+    kind,
+    description,
+    options: options.map(({ label, description }) => ({ label, description })),
+    multiSelect,
+    min,
+    max,
+    unit,
+  }))
+  return JSON.stringify({ v: 1, kind, sessionId, fifo: `${dir}/answer`, since, ...(pid ? { pid } : {}), ...(pane ? { pane } : {}), ...(socket ? { socket } : {}), ...(asked ? { questions: asked } : {}) })
 }
 
 // 이 세션을 돌리는 claude 의 pid: 엔진의 세션 상태 파일(~/.claude/sessions/<pid>.json) 가운데 이 세션 id 를 적은 것의 이름.
@@ -122,6 +134,31 @@ export function numberProblem(question: AskQuestion, text: string): string | nul
   if (question.min !== undefined && value < question.min) return T.atLeast(question.min)
   if (question.max !== undefined && value > question.max) return T.atMost(question.max)
   return null
+}
+
+// 파이프에서 읽은 글을 답으로. 카드의 버튼이 쓰고, 다른 도구도 표식 v1 을 보고 쓴다(README) — 모양을 바꾸면 표식의 v 를 올린다.
+// 알아볼 수 없으면(JSON 이 아니거나, 모르는 kind, 묻지 않은 질문이나 빠진 질문, 맞지 않는 숫자) null — 받는 쪽은 취소하지 않고
+// 엔진 창에 넘겨, 사용자가 터미널에서 다시 답할 수 있게 한다.
+export function parseAskReply(raw: string, questions: readonly AskQuestion[]): AskReply | null {
+  let v: unknown
+  try {
+    v = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  if (typeof v !== 'object' || v === null) return null
+  const { kind, answers } = v as { kind?: unknown; answers?: unknown }
+  if (kind === 'engine' || kind === 'dismiss' || kind === 'cancel') return { kind }
+  if (kind !== 'answer' || typeof answers !== 'object' || answers === null || Array.isArray(answers)) return null
+  const given = new Map(Object.entries(answers as Record<string, unknown>))
+  const out: Array<[string, string]> = []
+  for (const question of questions) {
+    const text = given.get(question.question)
+    if (typeof text !== 'string' || numberProblem(question, text)) return null
+    out.push([question.question, text])
+  }
+  if ([...given.keys()].some(key => !questions.some(question => question.question === key))) return null
+  return { kind: 'answer', answers: Object.fromEntries(out) }
 }
 
 // 알림 본문: 첫 질문, 여러 개면 "외 N개".
