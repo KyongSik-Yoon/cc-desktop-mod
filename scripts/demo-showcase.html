@@ -1,0 +1,1808 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>desk-look showcase renderer</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap">
+<style>
+:root {
+  --ground: #F3F2EE;
+  --sheet: #FCFCFA;
+  --pane: #F1F1EF;
+  --ink: #1E1D1A;
+  --ink-2: #57544D;
+  --ink-3: #8A867D;
+  --rule: #DAD7CE;
+  --bubble: #E7E5DF;
+  --prompt-bg: #E5E9F8;
+  --add: #2D7A3A;
+  --add-bg: #D6EDD3;
+  --del: #B3362E;
+  --del-bg: #F6D6D2;
+  --code: #B02A3E;
+  --code-bg: #EDEBE6;
+  --note: #4B58D2;
+  --clay: #D97757;
+  --clay-soft: rgba(217, 119, 87, 0.14);
+  --mode: #8448D0;
+  --cmd-bg: #22211F;
+  --cmd-fg: #F5F4EF;
+  --display: "Bricolage Grotesque", "Adwaita Sans", "Noto Sans", system-ui, sans-serif;
+  --body: "IBM Plex Sans", "Adwaita Sans", "Noto Sans", system-ui, sans-serif;
+  --mono: "JetBrains Mono", "JetBrainsMono Nerd Font", ui-monospace, monospace;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body {
+  width: 1280px;
+  height: 720px;
+  overflow: hidden;
+  background: var(--ground);
+  color: var(--ink);
+  font-family: var(--body);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: geometricPrecision;
+}
+
+.canvas {
+  position: relative;
+  width: 1280px;
+  height: 720px;
+  background:
+    radial-gradient(640px 360px at 14% 0%, rgba(217, 119, 87, 0.09), transparent 70%),
+    radial-gradient(560px 340px at 90% 8%, rgba(75, 88, 210, 0.06), transparent 72%),
+    var(--ground);
+  overflow: hidden;
+}
+
+.canvas::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(rgba(30, 29, 26, 0.08) 1px, transparent 1.1px);
+  background-size: 16px 22px;
+  mask-image: linear-gradient(to bottom, rgba(0,0,0,0.65) 0%, rgba(0,0,0,0.18) 38%, transparent 80%);
+  pointer-events: none;
+}
+
+/* ── Top Header (fixed 86px) ── */
+.header {
+  position: absolute;
+  top: 0; left: 36px; right: 36px;
+  height: 86px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  z-index: 20;
+}
+
+.h-left {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.kicker-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.brand-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font: 700 14px/1 var(--display);
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+
+.brand-mark svg { width: 20px; height: 20px; display: block; }
+
+.sep-dot { color: var(--ink-3); font-size: 12px; }
+
+.step-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--clay-soft);
+  color: #B45232;
+  font: 600 11.5px/1.2 var(--mono);
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.step-pill i {
+  width: 6px; height: 6px; border-radius: 50%; background: var(--clay); display: inline-block;
+}
+
+.headline {
+  font: 800 28px/1.15 var(--display);
+  letter-spacing: -0.03em;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.h-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.meta-chip {
+  font: 500 12px/1 var(--mono);
+  color: var(--ink-2);
+  background: rgba(252, 252, 250, 0.88);
+  border: 1px solid var(--rule);
+  border-radius: 999px;
+  padding: 7px 12px;
+  white-space: nowrap;
+}
+
+/* ── Main Stage (y: 88..668, 1208x580) ── */
+.stage {
+  position: absolute;
+  top: 88px;
+  left: 36px;
+  width: 1208px;
+  height: 580px;
+  z-index: 10;
+}
+
+.scene {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  pointer-events: none;
+  will-change: opacity, transform;
+}
+
+/* ── Bottom Chapter Bar (y: 676..720) ── */
+.chapters {
+  position: absolute;
+  left: 36px; right: 36px; bottom: 12px;
+  height: 30px;
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 10px;
+  z-index: 25;
+}
+
+.ch {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px 6px;
+  font: 500 11.5px/1 var(--mono);
+  color: var(--ink-3);
+  border-bottom: 2px solid rgba(30, 29, 26, 0.12);
+}
+
+.ch b { font-weight: 700; color: var(--ink-3); }
+.ch.active { color: var(--ink); font-weight: 600; }
+.ch.active b { color: var(--clay); }
+.ch.done { color: var(--ink-2); border-bottom-color: rgba(217, 119, 87, 0.45); }
+
+.ch-fill {
+  position: absolute;
+  left: 0; bottom: -2px;
+  height: 2.5px;
+  width: 0%;
+  background: var(--clay);
+  border-radius: 2px;
+}
+
+/* ── Shared Window Chrome ── */
+.win {
+  background: var(--sheet);
+  border: 1px solid var(--rule);
+  border-radius: 14px;
+  box-shadow: 0 1px 0 rgba(30,29,26,0.04), 0 24px 54px -26px rgba(45, 36, 26, 0.34);
+  overflow: hidden;
+}
+
+.winbar {
+  height: 34px;
+  background: #F6F5F1;
+  border-bottom: 1px solid var(--rule);
+  padding: 0 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font: 500 12px/1 var(--mono);
+  color: var(--ink-3);
+}
+
+.dots { display: flex; gap: 6px; align-items: center; }
+.dots span { width: 9px; height: 9px; border-radius: 50%; background: #DCD9D0; }
+.dots span:nth-child(1) { background: #E98B7D; }
+.dots span:nth-child(2) { background: #E8C57B; }
+.dots span:nth-child(3) { background: #89C58D; }
+
+/* ── Terminal Typography ── */
+.term { font-family: var(--mono); font-size: 13.5px; line-height: 1.56; color: var(--ink); }
+.dim { color: var(--ink-3); }
+.clay { color: var(--clay); }
+.ok { color: var(--add); }
+.ic {
+  color: var(--code);
+  background: var(--code-bg);
+  padding: 0 5px;
+  border-radius: 3px;
+}
+.chip {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 3px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.chip.a { background: var(--add-bg); color: var(--add); }
+.chip.d { background: var(--del-bg); color: var(--del); }
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--bubble);
+  color: var(--ink-2);
+  font: 500 12.5px/1.4 var(--mono);
+  white-space: nowrap;
+}
+
+/* =========================================================
+   SCENE 1: BEFORE → AFTER SPLIT + SIDE PANE
+   ========================================================= */
+.s1-wrap {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.s1-win {
+  position: relative;
+  width: 100%;
+  height: 526px;
+}
+
+.s1-body {
+  position: relative;
+  width: 100%;
+  height: 492px;
+  overflow: hidden;
+  background: var(--sheet);
+}
+
+.s1-layer {
+  position: absolute;
+  inset: 0;
+  display: flex;
+}
+
+.s1-before {
+  z-index: 2;
+  background: #FFFFFF;
+}
+
+.s1-after {
+  z-index: 1;
+  background: var(--sheet);
+}
+
+.s1-tx {
+  flex: 1;
+  min-width: 0;
+  padding: 40px 24px 14px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.s1-before .s1-tx {
+  color: #2B2A27;
+}
+
+.raw-prompt {
+  color: #1E1D1A;
+  padding: 6px 0;
+  border-bottom: 1px dashed #E5E3DC;
+  margin-bottom: 10px;
+}
+
+.raw-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 5px;
+}
+.raw-res {
+  display: flex;
+  gap: 8px;
+  padding-left: 14px;
+  color: #7D7A72;
+  font-size: 12.5px;
+}
+
+.desk-prompt {
+  background: var(--prompt-bg);
+  border-left: 3.5px solid var(--clay);
+  padding: 9px 14px;
+  border-radius: 0 6px 6px 0;
+  color: var(--ink);
+  margin-bottom: 12px;
+}
+
+.fold-row {
+  color: var(--ink-2);
+  margin-top: 4px;
+}
+
+.edited-card {
+  margin-top: 12px;
+  width: 390px;
+  border: 1px solid var(--rule);
+  border-radius: 7px;
+  background: #FFFFFF;
+  padding: 8px 14px;
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  gap: 3px 6px;
+  font-size: 13px;
+}
+
+.chin-band {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  background: var(--bubble);
+  border-radius: 999px;
+  padding: 4px 14px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+
+.chin-band .grow { flex: 1; }
+
+.input-row {
+  border-top: 1px solid #CFCBC2;
+  border-bottom: 1px solid #CFCBC2;
+  padding: 6px 2px;
+  margin-top: 8px;
+  display: flex;
+  gap: 8px;
+}
+
+.mode-row {
+  margin-top: 5px;
+  font-size: 12.5px;
+  color: var(--mode);
+}
+
+.s1-pane {
+  width: 492px;
+  overflow: hidden;
+  background: var(--pane);
+  border-left: 1px solid var(--rule);
+  flex-shrink: 0;
+}
+
+.s1-pane-inner {
+  width: 492px;
+  height: 100%;
+  padding: 40px 18px 14px;
+  font-size: 12.5px;
+  line-height: 1.52;
+}
+
+.tab-inv {
+  background: var(--ink);
+  color: var(--sheet);
+  padding: 1px 8px;
+  font-weight: 600;
+  margin-left: 10px;
+}
+
+.fh {
+  background: var(--bubble);
+  margin: 10px -18px 4px;
+  padding: 3px 18px;
+  font-weight: 600;
+}
+
+.dl {
+  display: grid;
+  grid-template-columns: 30px 18px 1fr;
+  margin: 0 -18px;
+  padding: 0 18px;
+  white-space: pre;
+}
+.dl .n { color: var(--ink-3); text-align: right; padding-right: 8px; }
+.dl.add { background: var(--add-bg); box-shadow: inset 3px 0 var(--add); }
+.dl.del { background: var(--del-bg); box-shadow: inset 3px 0 var(--del); }
+.dl.add .sg { color: var(--add); font-weight: 700; }
+.dl.del .sg { color: var(--del); font-weight: 700; }
+
+/* Wipe Divider */
+.wipe-line {
+  position: absolute;
+  top: 0; bottom: 0;
+  width: 3px;
+  background: var(--clay);
+  box-shadow: 0 0 18px rgba(217, 119, 87, 0.55);
+  z-index: 10;
+  pointer-events: none;
+}
+
+.wipe-tag {
+  position: absolute;
+  top: 8px;
+  padding: 5px 11px;
+  border-radius: 7px;
+  font: 700 11px/1 var(--mono);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  box-shadow: 0 4px 14px rgba(0,0,0,0.12);
+}
+
+.wipe-tag.left {
+  right: 14px;
+  background: #2C2B28;
+  color: #EAE8E0;
+}
+
+.wipe-tag.right {
+  left: 14px;
+  background: var(--clay);
+  color: #FFFFFF;
+}
+
+.s1-badges {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  height: 40px;
+}
+
+.s1-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  border-radius: 10px;
+  background: var(--sheet);
+  border: 1px solid var(--rule);
+  font: 600 13px/1 var(--body);
+  color: var(--ink);
+  box-shadow: 0 6px 18px -12px rgba(30,29,26,0.3);
+}
+.s1-badge i {
+  width: 8px; height: 8px; border-radius: 50%; background: var(--clay); display: inline-block;
+}
+
+/* =========================================================
+   SCENE 2: RICH TRANSCRIPT
+   ========================================================= */
+.s2-grid {
+  display: grid;
+  grid-template-columns: 700px 1fr;
+  gap: 22px;
+  height: 100%;
+}
+
+.s2-win {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.s2-viewport {
+  position: relative;
+  flex: 1;
+  overflow: hidden;
+  background: #FAFAFA;
+}
+
+.s2-viewport img {
+  position: absolute;
+  left: 0; top: 0;
+  width: 100%;
+  height: auto;
+  display: block;
+  will-change: transform;
+}
+
+.s2-cards {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 2px 0;
+}
+
+.feat-card {
+  flex: 1;
+  background: rgba(252, 252, 250, 0.72);
+  border: 1px solid var(--rule);
+  border-left: 4px solid var(--rule);
+  border-radius: 12px;
+  padding: 15px 18px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+}
+
+.feat-card.active {
+  background: #FFFFFF;
+  border-color: #CFCAC0;
+  border-left-color: var(--clay);
+  box-shadow: 0 14px 32px -18px rgba(45, 36, 26, 0.35);
+}
+
+.feat-card .fc-num {
+  font: 700 11px/1 var(--mono);
+  color: var(--clay);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.feat-card h3 {
+  font: 700 18px/1.2 var(--display);
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+
+.feat-card p {
+  font: 400 13.5px/1.48 var(--body);
+  color: var(--ink-2);
+}
+
+.feat-card code {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--code);
+  background: var(--code-bg);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+/* =========================================================
+   SCENE 3: BAND & CHIPS + QUESTION CARD
+   ========================================================= */
+.s3-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  height: 100%;
+}
+
+.s3-top {
+  height: 238px;
+  padding: 18px 24px 16px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.s3-band-img {
+  width: 100%;
+  border: 1px solid #EAE7DF;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #FAFAFA;
+  padding: 6px 10px;
+}
+.s3-band-img img {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.s3-chips-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  background: #F6F5F1;
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+}
+
+.s3-chin-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--bubble);
+  border-radius: 999px;
+  padding: 5px 14px;
+  font: 500 13px/1.2 var(--mono);
+  color: var(--ink-2);
+}
+
+.hl-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: #ECEAE3;
+  border: 2px solid transparent;
+  font: 600 13px/1.2 var(--mono);
+  color: var(--ink);
+}
+
+.hl-chip.lit {
+  background: #FFFFFF;
+  border-color: var(--clay);
+  box-shadow: 0 0 0 4px rgba(217, 119, 87, 0.18);
+  color: var(--ink);
+}
+
+.s3-chip-desc {
+  margin-left: auto;
+  font: 500 13.5px/1.3 var(--body);
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.s3-chip-desc b { color: var(--clay); font-family: var(--mono); }
+
+.s3-bottom {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 760px 1fr;
+  gap: 20px;
+  min-height: 0;
+}
+
+.s3-ask-win {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  background: #FAFAFA;
+}
+
+.s3-ask-body {
+  position: relative;
+  flex: 1;
+  padding: 14px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.s3-ask-body img {
+  width: 100%;
+  height: auto;
+  max-height: 266px;
+  object-fit: contain;
+  display: block;
+}
+
+.ask-select-bar {
+  position: absolute;
+  left: 34px;
+  right: 52px;
+  top: 94px;
+  height: 20px;
+  border-radius: 5px;
+  background: rgba(217, 119, 87, 0.16);
+  border: 1.5px solid var(--clay);
+  pointer-events: none;
+  opacity: 0;
+}
+
+.s3-key-panel {
+  padding: 20px 22px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 14px;
+}
+
+.s3-key-panel h3 {
+  font: 700 20px/1.2 var(--display);
+  letter-spacing: -0.02em;
+}
+.s3-key-panel p {
+  font: 400 14px/1.5 var(--body);
+  color: var(--ink-2);
+}
+
+.key-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.kcap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 36px;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: #FFFFFF;
+  border: 1px solid #C8C4BA;
+  border-bottom: 3px solid #B5B0A4;
+  font: 700 14px/1 var(--mono);
+  color: var(--ink);
+}
+
+.kcap.pressed {
+  background: var(--clay);
+  border-color: #B45232;
+  border-bottom-width: 1px;
+  transform: translateY(2px);
+  color: #FFFFFF;
+  box-shadow: 0 0 0 5px rgba(217, 119, 87, 0.22);
+}
+
+.key-hint {
+  font: 500 12.5px/1.3 var(--mono);
+  color: var(--ink-3);
+}
+
+/* =========================================================
+   SCENE 4: LIVE FULL-SCREEN SPLIT PANES
+   ========================================================= */
+.s4-wrap {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.s4-win {
+  position: relative;
+  width: 938px;
+  height: 528px;
+  display: flex;
+  flex-direction: column;
+}
+
+.s4-steps {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.s4-step {
+  padding: 3px 10px;
+  border-radius: 999px;
+  font: 600 11px/1.2 var(--mono);
+  color: var(--ink-3);
+  background: transparent;
+}
+.s4-step.on {
+  background: var(--clay);
+  color: #FFFFFF;
+}
+
+.s4-frame-box {
+  position: relative;
+  flex: 1;
+  background: #FAFAFA;
+  overflow: hidden;
+}
+
+.s4-frame-box img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.s4-callout {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  background: #22211F;
+  color: #F5F4EF;
+  padding: 8px 18px;
+  border-radius: 10px;
+  font: 500 13.5px/1.2 var(--body);
+  box-shadow: 0 10px 24px -10px rgba(0,0,0,0.34);
+  height: 38px;
+}
+
+.s4-callout .tag {
+  background: var(--clay);
+  color: #FFFFFF;
+  font: 700 11px/1 var(--mono);
+  padding: 4px 8px;
+  border-radius: 6px;
+  text-transform: uppercase;
+}
+
+/* =========================================================
+   SCENE 5: ALL 8 BUILT-IN PANES
+   ========================================================= */
+.s5-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  height: 100%;
+}
+
+.s5-tabs {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 7px;
+  height: 34px;
+}
+
+.s5-tab {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  background: rgba(252, 252, 250, 0.72);
+  border: 1px solid var(--rule);
+  font: 600 11.5px/1 var(--mono);
+  color: var(--ink-3);
+}
+
+.s5-tab.on {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: #FFFFFF;
+}
+
+.s5-pages {
+  position: relative;
+  flex: 1;
+}
+
+.s5-grid {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr 1fr;
+  gap: 14px;
+}
+
+.pane-card {
+  background: var(--sheet);
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 10px 26px -18px rgba(30,29,26,0.32);
+}
+
+.pane-card-head {
+  height: 36px;
+  padding: 0 14px;
+  background: #F6F5F1;
+  border-bottom: 1px solid var(--rule);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.pane-cmd {
+  font: 700 13px/1 var(--mono);
+  color: var(--ink);
+}
+
+.pane-sub {
+  font: 500 12px/1 var(--body);
+  color: var(--ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pane-img-wrap {
+  flex: 1;
+  overflow: hidden;
+  background: #FAFAFA;
+  position: relative;
+}
+
+.pane-img-wrap img {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.pane-ui {
+  flex: 1;
+  padding: 12px 16px;
+  background: var(--pane);
+  font: 400 12px/1.48 var(--mono);
+  color: var(--ink);
+  overflow: hidden;
+}
+
+.p-bar-row {
+  display: grid;
+  grid-template-columns: 56px 1fr;
+  gap: 8px;
+  margin-top: 3px;
+}
+.c-ex { color: #5B6AD0; }
+.c-ed { color: #2D7A3A; }
+.c-te { color: #B4791C; }
+.c-cm { color: #C96544; }
+.c-ag { color: #8448D0; }
+
+.st-pill {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+}
+.st-open { background: var(--add-bg); color: var(--add); }
+.st-work { background: rgba(217, 119, 87, 0.18); color: #B45232; }
+.st-bg { background: rgba(75, 88, 210, 0.14); color: var(--note); }
+.st-need { background: #FBE9C8; color: #9A5B00; }
+
+.btn-mini {
+  display: inline-block;
+  border: 1px solid #C5C1B8;
+  background: #FFFFFF;
+  border-radius: 5px;
+  padding: 2px 9px;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.btn-mini.dark {
+  background: var(--ink);
+  color: #FFFFFF;
+  border-color: var(--ink);
+}
+
+/* =========================================================
+   SCENE 6: ECOSYSTEM & ONE-LINE INSTALL
+   ========================================================= */
+.s6-wrap {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 6px 0;
+}
+
+.s6-plugins {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 16px;
+}
+
+.pcard {
+  background: var(--sheet);
+  border: 1px solid var(--rule);
+  border-radius: 14px;
+  padding: 18px 18px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-shadow: 0 12px 28px -20px rgba(30,29,26,0.34);
+}
+
+.pcard-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pcard-name {
+  font: 800 19px/1.1 var(--display);
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+
+.pcard-tag {
+  font: 600 10.5px/1 var(--mono);
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: var(--bubble);
+  color: var(--ink-2);
+}
+
+.pcard-tag.linked {
+  background: var(--clay-soft);
+  color: #B45232;
+}
+
+.pcard p {
+  font: 400 13.5px/1.48 var(--body);
+  color: var(--ink-2);
+  flex: 1;
+}
+
+.pcard-foot {
+  font: 500 11.5px/1.2 var(--mono);
+  color: var(--ink-3);
+  padding-top: 8px;
+  border-top: 1px solid #ECE9E1;
+}
+
+.s6-cta {
+  background: var(--cmd-bg);
+  color: var(--cmd-fg);
+  border-radius: 16px;
+  padding: 24px 28px;
+  box-shadow: 0 24px 50px -24px rgba(15, 14, 12, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.s6-cta-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font: 500 12.5px/1 var(--mono);
+  color: #A9A49A;
+}
+
+.s6-ready {
+  background: rgba(127, 203, 138, 0.16);
+  color: #8DE098;
+  border: 1px solid rgba(127, 203, 138, 0.35);
+  padding: 4px 10px;
+  border-radius: 999px;
+  font: 600 11.5px/1 var(--mono);
+  opacity: 0;
+}
+
+.s6-cmd-line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font: 600 21px/1.35 var(--mono);
+  color: #FFFFFF;
+}
+
+.s6-cmd-line .pr { color: var(--clay); font-weight: 700; }
+.s6-cursor {
+  display: inline-block;
+  width: 11px;
+  height: 24px;
+  background: var(--clay);
+  vertical-align: -4px;
+  margin-left: 2px;
+}
+
+.s6-sub {
+  font: 400 13.5px/1.3 var(--body);
+  color: #B4B0A7;
+}
+
+.s6-facts {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+}
+
+.fact-box {
+  background: rgba(252, 252, 250, 0.85);
+  border: 1px solid var(--rule);
+  border-radius: 11px;
+  padding: 12px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.fact-box b {
+  font: 700 13.5px/1.2 var(--display);
+  color: var(--ink);
+}
+.fact-box span {
+  font: 400 12px/1.35 var(--body);
+  color: var(--ink-2);
+}
+</style>
+</head>
+<body>
+<div class="canvas">
+
+  <!-- ═══ HEADER ═══ -->
+  <header class="header">
+    <div class="h-left">
+      <div class="kicker-row">
+        <span class="brand-mark">
+          <svg viewBox="0 0 256 256" aria-hidden="true">
+            <rect width="256" height="256" rx="56" fill="#262624"/>
+            <rect x="28" y="40" width="200" height="176" rx="18" fill="#F5F4EF"/>
+            <rect x="44" y="60" width="78" height="20" rx="10" fill="#DDDAD1"/>
+            <rect x="44" y="96" width="64" height="7" rx="3.5" fill="#A29E94"/>
+            <rect x="44" y="112" width="72" height="7" rx="3.5" fill="#A29E94"/>
+            <rect x="44" y="128" width="52" height="7" rx="3.5" fill="#A29E94"/>
+            <rect x="44" y="176" width="84" height="20" rx="10" fill="#E6E3DB"/>
+            <rect x="136" y="40" width="2" height="176" fill="#D3D0C7"/>
+            <rect x="148" y="62" width="66" height="16" rx="3" fill="#D6EDD3"/>
+            <rect x="148" y="84" width="66" height="16" rx="3" fill="#D6EDD3"/>
+            <rect x="148" y="106" width="66" height="16" rx="3" fill="#F5D5D2"/>
+            <rect x="148" y="170" width="66" height="16" rx="3" fill="#D6EDD3"/>
+          </svg>
+          cc-desktop-mod
+        </span>
+        <span class="sep-dot">·</span>
+        <span class="step-pill" id="step-pill"><i></i><span id="step-label">01 · BEFORE → AFTER</span></span>
+      </div>
+      <div class="headline" id="headline">Keep the terminal. Draw it like the desktop app.</div>
+    </div>
+    <div class="h-right">
+      <span class="meta-chip" id="meta-chip">Same engine · Drawing only</span>
+    </div>
+  </header>
+
+  <!-- ═══ STAGE ═══ -->
+  <main class="stage">
+
+    <!-- SCENE 1: BEFORE → AFTER -->
+    <section class="scene" id="sc-1">
+      <div class="s1-wrap">
+        <div class="win s1-win">
+          <div class="winbar">
+            <div class="dots"><span></span><span></span><span></span></div>
+            <span>~/shop — claude (Claude Code terminal)</span>
+            <span id="s1-mode-tag" style="color:var(--clay);font-weight:700">Claude Code → desk-look</span>
+          </div>
+          <div class="s1-body">
+            <!-- AFTER LAYER (desk-look + sliding side pane) -->
+            <div class="s1-layer s1-after">
+              <div class="s1-tx term">
+                <div>
+                  <div class="desk-prompt">Add exponential backoff to <span class="ic">retry()</span> in <span class="ic">src/retry.ts</span> and update <span class="ic">README.md</span>.</div>
+                  <div>I'll read the retry module, its tests, and the README first.</div>
+                  <div class="fold-row">Read 3 files, edited 2 files <span class="chip a">+25</span> <span class="chip d">−4</span> › &nbsp;<span class="dim">◫ README.md</span></div>
+                  <div style="margin-top:11px">Added <span class="ic">backoff</span> and <span class="ic">shouldRetry</span> to <span class="ic">retry()</span>; <span class="ic">bun test</span> passes 5/5 and <span class="ic">README.md</span> documents both options.</div>
+                  <div style="margin-top:9px;display:flex;justify-content:space-between;font-size:12.5px">
+                    <span class="dim"><span class="clay">✻</span> Baked for 18s · done 3:32 PM</span>
+                    <span class="dim">⧉ copy &nbsp; ❝ quote</span>
+                  </div>
+                  <div class="edited-card">
+                    <b>Edited 2 files</b><span class="chip a">+25</span><span class="chip d">−4</span>
+                    <span>src/retry.ts</span><span class="chip a">+17</span><span class="chip d">−4</span>
+                    <span>README.md</span><span class="chip a">+8</span><span class="chip d">−0</span>
+                  </div>
+                </div>
+                <div>
+                  <div class="chin-band">
+                    <span>📁 shop</span>
+                    <span>⎇ main</span>
+                    <span class="grow"></span>
+                    <span class="chip a">+25</span><span class="chip d">−4</span>
+                    <span style="color:var(--add)">#12 ✓ 5/5</span>
+                    <span>◑ 48%</span>
+                  </div>
+                  <div class="input-row">
+                    <span class="clay" style="font-weight:700">❯</span>
+                    <span class="dim">Ask Claude or click any chip to open its pane…</span>
+                  </div>
+                  <div class="mode-row">▸▸ accept edits on <span class="dim">(shift+tab to cycle)</span></div>
+                </div>
+              </div>
+              <div class="s1-pane term" id="s1-pane">
+                <div class="s1-pane-inner">
+                  <div><span class="dim">retry.md</span><span class="tab-inv">Changes</span></div>
+                  <div style="margin-top:3px">● Uncommitted &nbsp;<span class="dim">○ Branch &nbsp;○ Commits</span></div>
+                  <div style="margin-top:9px"><b>Edited 2 files</b> <span class="chip a">+25</span> <span class="chip d">−4</span></div>
+                  <div class="fh">⌄ src/retry.ts <span class="chip a">+17</span> <span class="chip d">−4</span> <span class="dim">Revert</span></div>
+                  <div class="dl"><span class="n">14</span><span class="sg"> </span><span>export async function retry(fn, opts) {</span></div>
+                  <div class="dl add"><span class="n">15</span><span class="sg">+</span><span>  const { attempts, backoff = 2 } = opts</span></div>
+                  <div class="dl add"><span class="n">16</span><span class="sg">+</span><span>  let delay = opts.delayMs</span></div>
+                  <div class="dl"><span class="n">17</span><span class="sg"> </span><span>  for (let i = 1; i &lt;= attempts; i++) {</span></div>
+                  <div class="dl"><span class="n">18</span><span class="sg"> </span><span>    try { return await fn() }</span></div>
+                  <div class="dl"><span class="n">19</span><span class="sg"> </span><span>    catch (err) { lastError = err }</span></div>
+                  <div class="dl del"><span class="n">20</span><span class="sg">-</span><span>    await sleep(opts.delayMs)</span></div>
+                  <div class="dl add"><span class="n">20</span><span class="sg">+</span><span>    if (i === attempts) break</span></div>
+                  <div class="dl add"><span class="n">21</span><span class="sg">+</span><span>    await sleep(delay)</span></div>
+                  <div class="dl add"><span class="n">22</span><span class="sg">+</span><span>    delay = Math.min(delay * backoff, 5000)</span></div>
+                  <div class="dl"><span class="n">23</span><span class="sg"> </span><span>  }</span></div>
+                  <div class="fh">› README.md <span class="chip a">+8</span> <span class="chip d">−0</span> <span class="dim">Revert</span></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- BEFORE LAYER (default Claude Code terminal) -->
+            <div class="s1-layer s1-before" id="s1-before">
+              <div class="s1-tx term">
+                <div>
+                  <div class="raw-prompt"><span class="dim">&gt; </span>Add exponential backoff to `retry()` in src/retry.ts and update README.md.</div>
+                  <div>● I'll read the retry module, its tests, and the README first.</div>
+                  <div class="raw-row"><span class="ok">●</span><span><b>Read</b>(src/retry.ts)</span></div>
+                  <div class="raw-res"><span>⎿</span><span>Read 41 lines (ctrl+o to expand)</span></div>
+                  <div class="raw-row"><span class="ok">●</span><span><b>Read</b>(src/retry.test.ts)</span></div>
+                  <div class="raw-res"><span>⎿</span><span>Read 28 lines (ctrl+o to expand)</span></div>
+                  <div class="raw-row"><span class="ok">●</span><span><b>Read</b>(README.md)</span></div>
+                  <div class="raw-res"><span>⎿</span><span>Read 16 lines (ctrl+o to expand)</span></div>
+                  <div class="raw-row"><span class="ok">●</span><span><b>Update</b>(src/retry.ts)</span></div>
+                  <div class="raw-res"><span>⎿</span><span>Updated src/retry.ts with 17 additions and 4 removals</span></div>
+                  <div class="raw-row"><span class="ok">●</span><span><b>Update</b>(README.md)</span></div>
+                  <div class="raw-res"><span>⎿</span><span>Updated README.md with 8 additions</span></div>
+                  <div style="margin-top:10px">● Added `backoff` and `shouldRetry` to `retry()`; `bun test` passes 5/5 and `README.md` documents both options.</div>
+                  <div class="dim" style="margin-top:6px">✻ Baked for 18s</div>
+                </div>
+                <div>
+                  <div class="input-row">
+                    <span class="dim">&gt;</span>
+                    <span class="dim">Ask Claude…</span>
+                  </div>
+                  <div class="mode-row">▸▸ accept edits on <span class="dim">(shift+tab to cycle)</span></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- WIPE BAR -->
+            <div class="wipe-line" id="s1-wipe">
+              <span class="wipe-tag left" id="s1-tag-l">Before · Terminal Default</span>
+              <span class="wipe-tag right" id="s1-tag-r">After · desk-look</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="s1-badges" id="s1-badges">
+          <span class="s1-badge"><i></i>Plugin only — Claude Code engine untouched</span>
+          <span class="s1-badge"><i></i>Zero network calls · Zero MCP overhead</span>
+          <span class="s1-badge"><i></i>Light &amp; Dark themes · English &amp; Korean</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- SCENE 2: RICH TRANSCRIPT -->
+    <section class="scene" id="sc-2">
+      <div class="s2-grid">
+        <div class="win s2-win">
+          <div class="winbar">
+            <div class="dots"><span></span><span></span><span></span></div>
+            <span>Real transcript capture · desk-look</span>
+            <span style="color:var(--clay)">Scroll preview</span>
+          </div>
+          <div class="s2-viewport">
+            <img id="s2-img" src="/docs/screenshot.png" alt="Real desk-look transcript">
+          </div>
+        </div>
+        <div class="s2-cards">
+          <div class="feat-card" id="fc-0">
+            <span class="fc-num">01 · Prompts &amp; Tools</span>
+            <h3>Accent prompt band &amp; folded calls</h3>
+            <p>Prompts sit in a tinted band with image thumbnails. Consecutive tool calls collapse into <code>Read 3 files, edited 2 files +24 −1 ›</code> and expand on click.</p>
+          </div>
+          <div class="feat-card" id="fc-1">
+            <span class="fc-num">02 · Rich Markdown</span>
+            <h3>Full-width tables &amp; Mermaid diagrams</h3>
+            <p>Clean bordered tables and crisp box-drawn Mermaid flowcharts render natively inside your terminal transcript.</p>
+          </div>
+          <div class="feat-card" id="fc-2">
+            <span class="fc-num">03 · Alerts &amp; Code</span>
+            <h3>Colored alert boxes &amp; one-click copy</h3>
+            <p><code>&gt; [!NOTE]</code> and <code>&gt; [!WARNING]</code> render as colored callout boxes. Every code block gets a <code>⧉ copy</code> button right beside it.</p>
+          </div>
+          <div class="feat-card" id="fc-3">
+            <span class="fc-num">04 · Turn Summary</span>
+            <h3>Subagent &amp; edited-files cards</h3>
+            <p>Each turn ends with an interactive card of changed files—click any row to jump straight to its diff in the side pane.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SCENE 3: BAND & QUESTION CARD -->
+    <section class="scene" id="sc-3">
+      <div class="s3-wrap">
+        <div class="win s3-top">
+          <div style="display:flex;align-items:center;justify-content:space-between">
+            <span style="font:700 15px/1 var(--display);letter-spacing:-0.01em">Progress band &amp; clickable status chips</span>
+            <span style="font:500 12px/1 var(--mono);color:var(--ink-3)">Click any chip to open its pane — even mid-turn</span>
+          </div>
+          <div class="s3-band-img">
+            <img src="/docs/band.png" alt="Live progress band">
+          </div>
+          <div class="s3-chips-bar">
+            <span class="s3-chin-pill">📁 shop &nbsp; ⎇ feat/retry</span>
+            <span class="hl-chip" id="ch-diff"><span style="color:var(--add)">+48</span> <span style="color:var(--del)">−6</span></span>
+            <span class="hl-chip" id="ch-pr">#12 <span style="color:var(--add)">✓</span> 5/5</span>
+            <span class="hl-chip" id="ch-ctx">◑ 62%</span>
+            <span class="hl-chip" id="ch-tasks">⋯ 2</span>
+            <span class="s3-chip-desc" id="s3-chip-desc"><b>/desk-diff</b> — review changed lines</span>
+          </div>
+        </div>
+
+        <div class="s3-bottom">
+          <div class="win s3-ask-win" id="s3-ask-win">
+            <div class="winbar">
+              <div class="dots"><span></span><span></span><span></span></div>
+              <span>AskUserQuestion card above the prompt</span>
+              <span style="color:var(--clay)">No full-screen interruption</span>
+            </div>
+            <div class="s3-ask-body">
+              <img src="/docs/ask.png" alt="Question card">
+              <div class="ask-select-bar" id="ask-select-bar"></div>
+            </div>
+          </div>
+
+          <div class="win s3-key-panel" id="s3-key-panel">
+            <span class="step-pill" style="align-self:flex-start"><i></i>One-key answers</span>
+            <h3>Answer questions without leaving the prompt</h3>
+            <p>Claude's questions appear as a compact card directly above the input line. Press a single number key to pick an option.</p>
+            <div class="key-row">
+              <span class="kcap" id="k-1">1</span>
+              <span class="kcap">2</span>
+              <span class="kcap">3</span>
+              <span class="kcap">4</span>
+              <span class="kcap" style="font-size:12px">0 Submit</span>
+              <span class="kcap" style="font-size:12px">9 Dialog</span>
+            </div>
+            <div class="key-hint" id="s3-key-hint">Waiting for key press…</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SCENE 4: LIVE FULL-SCREEN SPLIT PANES -->
+    <section class="scene" id="sc-4">
+      <div class="s4-wrap">
+        <div class="win s4-win">
+          <div class="winbar">
+            <div class="dots"><span></span><span></span><span></span></div>
+            <span>Full terminal recording · left conversation + right side pane</span>
+            <div class="s4-steps">
+              <span class="s4-step" id="s4-st-0">1. Auto Preview</span>
+              <span class="s4-step" id="s4-st-1">2. Line Comment</span>
+              <span class="s4-step" id="s4-st-2">3. Live Diff Fix</span>
+            </div>
+          </div>
+          <div class="s4-frame-box">
+            <img id="s4-img" src="/live/f_0001.jpg" alt="Live split panes recording">
+          </div>
+        </div>
+        <div class="s4-callout" id="s4-callout">
+          <span class="tag" id="s4-tag">Auto Preview</span>
+          <span id="s4-msg">Markdown docs Claude writes open automatically beside the chat</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- SCENE 5: ALL 8 BUILT-IN PANES -->
+    <section class="scene" id="sc-5">
+      <div class="s5-wrap">
+        <div class="s5-tabs">
+          <span class="s5-tab" id="t5-0">/desk-diff</span>
+          <span class="s5-tab" id="t5-1">/desk-preview</span>
+          <span class="s5-tab" id="t5-2">/desk-tasks</span>
+          <span class="s5-tab" id="t5-3">/desk-context</span>
+          <span class="s5-tab" id="t5-4">/desk-activity</span>
+          <span class="s5-tab" id="t5-5">/desk-pr</span>
+          <span class="s5-tab" id="t5-6">/desk-sessions</span>
+          <span class="s5-tab" id="t5-7">/desk-monitor</span>
+        </div>
+
+        <div class="s5-pages">
+          <!-- Page 1: 4 real screenshots -->
+          <div class="s5-grid" id="s5-p1">
+            <div class="pane-card" id="p5-0">
+              <div class="pane-card-head">
+                <span class="pane-cmd">/desk-diff</span>
+                <span class="pane-sub">Uncommitted · Branch · Commits + line comments</span>
+              </div>
+              <div class="pane-img-wrap"><img id="img5-0" src="/docs/comments.png" alt="/desk-diff" style="transform:translateY(-112px)"></div>
+            </div>
+            <div class="pane-card" id="p5-1">
+              <div class="pane-card-head">
+                <span class="pane-cmd">/desk-preview</span>
+                <span class="pane-sub">Auto Markdown preview · press c for doc comments</span>
+              </div>
+              <div class="pane-img-wrap"><img id="img5-1" src="/docs/preview.png" alt="/desk-preview" style="transform:translateY(-195px)"></div>
+            </div>
+            <div class="pane-card" id="p5-2">
+              <div class="pane-card-head">
+                <span class="pane-cmd">/desk-tasks</span>
+                <span class="pane-sub">Agents, monitors &amp; background shells</span>
+              </div>
+              <div class="pane-img-wrap"><img id="img5-2" src="/docs/tasks.png" alt="/desk-tasks" style="transform:translateY(-8px)"></div>
+            </div>
+            <div class="pane-card" id="p5-3">
+              <div class="pane-card-head">
+                <span class="pane-cmd">/desk-context</span>
+                <span class="pane-sub">Token bars, session graph, cache, cost &amp; limits</span>
+              </div>
+              <div class="pane-img-wrap"><img id="img5-3" src="/docs/context.png" alt="/desk-context" style="transform:translateY(-22px)"></div>
+            </div>
+          </div>
+
+          <!-- Page 2: 4 rich pane UIs -->
+          <div class="s5-grid" id="s5-p2">
+            <div class="pane-card" id="p5-4">
+              <div class="pane-card-head">
+                <span class="pane-cmd">/desk-activity</span>
+                <span class="pane-sub">Turn time bars &amp; call flow</span>
+              </div>
+              <div class="pane-ui">
+                <div><b>This turn</b> <span class="dim">· 4m 12s</span></div>
+                <div style="margin-top:8px">
+                  <div class="p-bar-row"><span class="dim">main</span><span><span class="c-ex">░░░</span><span class="c-ed">▓▓▓▓</span><span class="c-te">▒▒</span><span class="c-cm">━━━━━━━━━</span><span class="c-ed">▓▓</span><span class="c-te">▒▒▒</span></span></div>
+                  <div class="p-bar-row"><span class="dim">agent</span><span>&nbsp;&nbsp;&nbsp;&nbsp;<span class="c-ag">━━━━━━━━━━━━━━</span></span></div>
+                  <div class="p-bar-row"><span class="dim">shells</span><span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="c-cm">━━━━━━━━━━━━━━━━━━</span></span></div>
+                </div>
+                <div style="margin-top:10px;line-height:1.6">
+                  <div><span class="dim">0:00</span> <span class="clay">◉</span> Reading the retry code first.</div>
+                  <div><span class="dim">0:41</span> &nbsp; src/retry.ts <span class="chip a">+14</span> <span class="chip d">−2</span></div>
+                  <div><span class="dim">1:02</span> <span class="c-ed">✓</span> bun test <span class="dim">6s · 5/5 passed</span></div>
+                  <div><span class="dim">1:12</span> <span class="c-cm">▶</span> bun run e2e <span class="dim">3m 0s</span></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="pane-card" id="p5-5">
+              <div class="pane-card-head">
+                <span class="pane-cmd">/desk-pr</span>
+                <span class="pane-sub">GitHub (gh) &amp; GitLab (glab) checks + merge</span>
+              </div>
+              <div class="pane-ui">
+                <div><b>#12 Retry with exponential backoff</b> &nbsp;<span class="st-pill st-open">Open</span></div>
+                <div class="dim" style="margin-top:2px">main ← feat/retry &nbsp;<span class="chip a">+48</span> <span class="chip d">−6</span> · Mergeable</div>
+                <div style="margin-top:9px"><b>Checks</b> <span class="dim">4/5</span></div>
+                <div style="padding-left:10px"><span class="clay">●</span> e2e (ubuntu-latest) <span class="dim">running 2m</span></div>
+                <div style="padding-left:10px" class="dim"><span class="c-ed">✓</span> 4 checks passed ›</div>
+                <div style="margin-top:8px"><b>Review thread</b> <span class="dim">· src/retry.ts:19</span></div>
+                <div style="margin-top:6px;display:flex;gap:8px">
+                  <span class="btn-mini">Hand to Claude</span>
+                  <span class="btn-mini dark">Merge when checks pass</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="pane-card" id="p5-6">
+              <div class="pane-card-head">
+                <span class="pane-cmd">/desk-sessions</span>
+                <span class="pane-sub">Project sessions, search &amp; live waiting chips</span>
+              </div>
+              <div class="pane-ui">
+                <div style="background:#FFFFFF;border:1px solid var(--rule);border-radius:6px;padding:3px 10px;color:var(--ink-3)">⌕ Search sessions across projects…</div>
+                <div style="margin-top:9px"><b>⌄ weather-cli</b> <span class="dim">3</span></div>
+                <div style="display:flex;justify-content:space-between;margin-top:3px"><span>Add an hourly forecast flag</span><span class="st-pill st-work">working</span></div>
+                <div style="display:flex;justify-content:space-between;margin-top:3px"><span>Retry with backoff</span><span class="st-pill st-need">needs input</span></div>
+                <div style="display:flex;justify-content:space-between;margin-top:3px"><span>Fix Busan coordinates</span><span class="st-pill st-bg">background</span></div>
+                <div style="margin-top:7px"><b>› shop</b> <span class="dim">5</span> &nbsp;&nbsp; <b>› cc-desktop-mod</b> <span class="dim">8</span></div>
+              </div>
+            </div>
+
+            <div class="pane-card" id="p5-7">
+              <div class="pane-card-head">
+                <span class="pane-cmd">/desk-monitor</span>
+                <span class="pane-sub">Live CPU &amp; memory graphs per session (Linux)</span>
+              </div>
+              <div class="pane-ui">
+                <div><b>3 sessions · CPU 20% · memory 1.7GB</b></div>
+                <div style="margin-top:8px">● Add an hourly forecast flag <span class="clay">· working</span></div>
+                <div style="margin-top:3px;font-size:11.5px;line-height:1.35">
+                  <div><span class="dim">CPU 19% </span> <span class="clay">⣠⢤⡤⠤⠤⠤⢤⡤⢤⡤⠤⣤⠤⠤⠤⠤⠤⣼⠀⠀⠉⠀⠈⠧⠤⢤⡤</span></div>
+                  <div><span class="dim">MEM 881M</span> <span class="c-ex">▄▄▄▄▄▄▄▄▄▄▄▄▅▅▅▅▅▅▇▇▇▇▇▇▇▅▅▅▅▆</span></div>
+                </div>
+                <div style="margin-top:9px"><span class="dim">○ Retry with backoff</span> <span class="c-ag">· waiting: permission</span></div>
+                <div style="margin-top:3px;font-size:11.5px;line-height:1.35">
+                  <div><span class="dim">CPU 1.5%</span> <span class="dim">⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⣄⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀</span></div>
+                  <div><span class="dim">MEM 480M</span> <span class="c-ex">▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SCENE 6: SIBLING PLUGINS & INSTALL CTA -->
+    <section class="scene" id="sc-6">
+      <div class="s6-wrap">
+        <div class="s6-plugins">
+          <div class="pcard" id="pc-0">
+            <div class="pcard-top">
+              <span class="pcard-name">desk-asana</span>
+              <span class="pcard-tag">Standalone</span>
+            </div>
+            <p>Browse your Asana tasks, workspace search, comments, assignee and status in a side pane.</p>
+            <div class="pcard-foot">/plugin install desk-asana@cc-desktop-mod</div>
+          </div>
+          <div class="pcard" id="pc-1">
+            <div class="pcard-top">
+              <span class="pcard-name">desk-slack</span>
+              <span class="pcard-tag">Standalone</span>
+            </div>
+            <p>Read &amp; reply to Slack DMs right beside your code, with an unread <b>✉ N</b> chip in the band.</p>
+            <div class="pcard-foot">/plugin install desk-slack@cc-desktop-mod</div>
+          </div>
+          <div class="pcard" id="pc-2">
+            <div class="pcard-top">
+              <span class="pcard-name">desk-plan</span>
+              <span class="pcard-tag linked">+ desk-look</span>
+            </div>
+            <p>Approve plans in a card above the prompt while commenting directly on plan lines.</p>
+            <div class="pcard-foot">/plugin install desk-plan@cc-desktop-mod</div>
+          </div>
+          <div class="pcard" id="pc-3">
+            <div class="pcard-top">
+              <span class="pcard-name">desk-review</span>
+              <span class="pcard-tag linked">+ desk-look</span>
+            </div>
+            <p>Runs <b>/simplify</b> then <b>/code-review</b>, opening findings in a clickable side pane.</p>
+            <div class="pcard-foot">/plugin install desk-review@cc-desktop-mod</div>
+          </div>
+        </div>
+
+        <div class="s6-cta" id="s6-cta">
+          <div class="s6-cta-label">
+            <span>RUN AT YOUR CLAUDE CODE TERMINAL PROMPT</span>
+            <span class="s6-ready" id="s6-ready">✓ Answer y · pick user scope · done</span>
+          </div>
+          <div class="s6-cmd-line">
+            <span class="pr">❯</span>
+            <span id="s6-cmd-text"></span><span class="s6-cursor" id="s6-cursor"></span>
+          </div>
+          <div class="s6-sub">Update desk-look and all sibling plugins together anytime with <code style="color:#F5C2A8;background:rgba(255,255,255,0.08);padding:2px 7px;border-radius:5px">/desk-update</code></div>
+        </div>
+
+        <div class="s6-facts">
+          <div class="fact-box"><b>Same Engine</b><span>Function-hook plugin — only drawing changes</span></div>
+          <div class="fact-box"><b>Zero Network</b><span>desk-look makes no network or MCP calls</span></div>
+          <div class="fact-box"><b>Light &amp; Dark</b><span>Follows your terminal theme · EN / KO</span></div>
+          <div class="fact-box"><b>MIT Licensed</b><span>github.com/KyongSik-Yoon/cc-desktop-mod</span></div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- ═══ CHAPTER PROGRESS BAR ═══ -->
+  <footer class="chapters">
+    <div class="ch" id="ch-0"><b>01</b> Upgrade<div class="ch-fill" id="cf-0"></div></div>
+    <div class="ch" id="ch-1"><b>02</b> Transcript<div class="ch-fill" id="cf-1"></div></div>
+    <div class="ch" id="ch-2"><b>03</b> Band &amp; Ask<div class="ch-fill" id="cf-2"></div></div>
+    <div class="ch" id="ch-3"><b>04</b> Live Panes<div class="ch-fill" id="cf-3"></div></div>
+    <div class="ch" id="ch-4"><b>05</b> 8 Panes<div class="ch-fill" id="cf-4"></div></div>
+    <div class="ch" id="ch-5"><b>06</b> Install<div class="ch-fill" id="cf-5"></div></div>
+  </footer>
+
+</div>
+
+<script>
+const SCENES = [
+  { id: 'sc-1', start: 0.0,  end: 5.5,  label: '01 · BEFORE → AFTER', headline: 'Keep the terminal. Draw it like the desktop app.', meta: 'Same engine · Drawing only' },
+  { id: 'sc-2', start: 5.5,  end: 11.0, label: '02 · RICH TRANSCRIPT', headline: 'A transcript built for reading, not raw log lines.', meta: 'Tables · Mermaid · Alerts · Copy' },
+  { id: 'sc-3', start: 11.0, end: 16.5, label: '03 · BAND & CARDS', headline: 'Live progress, clickable chips & one-key answers.', meta: 'Always above the prompt' },
+  { id: 'sc-4', start: 16.5, end: 23.0, label: '04 · LIVE WORKFLOW', headline: 'Split panes & line comments that flow right to Claude.', meta: 'Real session · Zero cropping' },
+  { id: 'sc-5', start: 23.0, end: 28.0, label: '05 · EIGHT SIDE PANES', headline: 'Eight instant panes — open anytime, even mid-turn.', meta: '/desk-fold toggles all panes' },
+  { id: 'sc-6', start: 28.0, end: 32.0, label: '06 · ECOSYSTEM & INSTALL', headline: 'One marketplace. Install only what you use.', meta: 'MIT · Light & Dark · EN / KO' },
+];
+
+const INSTALL_CMD = '/plugin install desk-look --marketplace KyongSik-Yoon/cc-desktop-mod';
+
+const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+const prog = (t, t0, t1) => clamp((t - t0) / (t1 - t0));
+const easeOut = x => 1 - Math.pow(1 - clamp(x), 3);
+const easeInOut = x => { x = clamp(x); return x < 0.5 ? 4*x*x*x : 1 - Math.pow(-2*x + 2, 3) / 2; };
+
+const $ = id => document.getElementById(id);
+
+// Preload live frames into cache so frame switching is instant and deterministic
+window.__liveFrames = [];
+window.preloadLiveFrames = async function(count) {
+  const jobs = [];
+  for (let i = 1; i <= count; i++) {
+    const src = `/live/f_${String(i).padStart(4, '0')}.jpg`;
+    const img = new Image();
+    img.src = src;
+    window.__liveFrames.push(src);
+    jobs.push(img.decode().catch(() => {}));
+  }
+  await Promise.all(jobs);
+};
+
+window.renderAt = function(t) {
+  // Determine active scene
+  let idx = SCENES.findIndex(s => t >= s.start && t < s.end);
+  if (idx === -1) idx = SCENES.length - 1;
+  const sc = SCENES[idx];
+  const lt = t - sc.start;
+  const dur = sc.end - sc.start;
+
+  // Header & Chapter bar
+  $('step-label').textContent = sc.label;
+  $('headline').textContent = sc.headline;
+  $('meta-chip').textContent = sc.meta;
+
+  for (let i = 0; i < SCENES.length; i++) {
+    const ch = $('ch-' + i);
+    const cf = $('cf-' + i);
+    const s = SCENES[i];
+    ch.className = 'ch' + (i === idx ? ' active' : i < idx ? ' done' : '');
+    if (i < idx) cf.style.width = '100%';
+    else if (i === idx) cf.style.width = (clamp((t - s.start) / (s.end - s.start)) * 100).toFixed(2) + '%';
+    else cf.style.width = '0%';
+  }
+
+  // Scene crossfade (sharp 0.25s transitions; frame 0 has full opacity!)
+  for (let i = 0; i < SCENES.length; i++) {
+    const el = $(SCENES[i].id);
+    const s = SCENES[i];
+    let op = 0;
+    let ty = 0;
+    if (t >= s.start && t <= s.end) {
+      const fadeIn = (i === 0) ? 1 : easeOut(prog(t, s.start, s.start + 0.26));
+      const fadeOut = (i === SCENES.length - 1) ? 1 : 1 - easeInOut(prog(t, s.end - 0.22, s.end));
+      op = Math.min(fadeIn, fadeOut);
+      ty = (i === 0) ? 0 : (1 - fadeIn) * 14;
+    }
+    el.style.opacity = op.toFixed(4);
+    el.style.transform = `translateY(${ty.toFixed(1)}px)`;
+  }
+
+  // ── SCENE 1: Before → After wipe (side pane visible on the After side from t=0!) ──
+  if (idx === 0) {
+    // 0.0-0.80: hold at 52% split (iconic thumbnail: Before left, desk-look + /desk-diff right!)
+    // 0.80-1.50: slide right to 78% to highlight raw terminal rows
+    // 1.50-3.10: sweep cleanly left to 0% revealing full desk-look + /desk-diff layout
+    let pct;
+    if (lt < 0.80) pct = 52;
+    else if (lt < 1.50) pct = 52 + 26 * easeInOut(prog(lt, 0.80, 1.50));
+    else if (lt < 3.10) pct = 78 * (1 - easeInOut(prog(lt, 1.50, 3.10)));
+    else pct = 0;
+
+    $('s1-before').style.clipPath = `inset(0 ${(100 - pct).toFixed(2)}% 0 0)`;
+    const wipe = $('s1-wipe');
+    if (pct > 0.4) {
+      wipe.style.opacity = clamp(pct / 8, 0, 1).toFixed(3);
+      wipe.style.left = pct.toFixed(2) + '%';
+      $('s1-tag-l').style.opacity = clamp((pct - 14) / 14, 0, 1).toFixed(3);
+      $('s1-tag-r').style.opacity = clamp((86 - pct) / 14, 0, 1).toFixed(3);
+    } else {
+      wipe.style.opacity = '0';
+    }
+
+    $('s1-pane').style.width = '492px';
+
+    if (lt < 2.2) $('s1-mode-tag').textContent = 'Before ↔ After';
+    else $('s1-mode-tag').textContent = 'desk-look + /desk-diff';
+
+    const bP = easeOut(prog(lt, 2.8, 3.7));
+    $('s1-badges').style.opacity = (0.35 + 0.65 * bP).toFixed(3);
+    $('s1-badges').style.transform = `translateY(${((1 - bP) * 6).toFixed(1)}px)`;
+  }
+
+  // ── SCENE 2: Rich Transcript scroll + 4 callouts ──
+  if (idx === 1) {
+    const img = $('s2-img');
+    const maxScroll = Math.max(0, img.offsetHeight - 544);
+    const sp = easeInOut(prog(lt, 0.7, 4.7));
+    img.style.transform = `translateY(${(-maxScroll * sp).toFixed(1)}px)`;
+
+    const activeCard = Math.min(3, Math.floor((lt / dur) * 4));
+    for (let i = 0; i < 4; i++) {
+      const c = $('fc-' + i);
+      c.className = 'feat-card' + (i === activeCard ? ' active' : '');
+      const enter = easeOut(prog(lt, i * 0.12, i * 0.12 + 0.35));
+      c.style.opacity = (0.55 + 0.45 * (i === activeCard ? 1 : 0.72) * enter).toFixed(3);
+    }
+  }
+
+  // ── SCENE 3: Band chips + Ask card ──
+  if (idx === 2) {
+    const chips = [
+      { id: 'ch-diff',  html: '<b>/desk-diff</b> — review changed lines & comment' },
+      { id: 'ch-pr',    html: '<b>/desk-pr</b> — PR / MR checks & merge button' },
+      { id: 'ch-ctx',   html: '<b>/desk-context</b> — tokens, cache, cost & limits' },
+      { id: 'ch-tasks', html: '<b>/desk-tasks</b> — running agents, monitors & shells' },
+    ];
+    const cIdx = Math.min(3, Math.floor(lt / 1.25));
+    chips.forEach((c, i) => {
+      $(c.id).className = 'hl-chip' + (i === cIdx ? ' lit' : '');
+    });
+    $('s3-chip-desc').innerHTML = chips[cIdx].html;
+
+    const askEnter = easeOut(prog(lt, 0.5, 1.15));
+    $('s3-ask-win').style.opacity = askEnter.toFixed(3);
+    $('s3-ask-win').style.transform = `translateY(${((1 - askEnter) * 18).toFixed(1)}px)`;
+    $('s3-key-panel').style.opacity = askEnter.toFixed(3);
+
+    const pressed = lt >= 3.2;
+    $('k-1').className = 'kcap' + (pressed ? ' pressed' : '');
+    $('ask-select-bar').style.opacity = pressed ? easeOut(prog(lt, 3.2, 3.55)).toFixed(3) : '0';
+    $('s3-key-hint').textContent = pressed
+      ? '✓ Pressed 1 → "Card declined" sent to Claude'
+      : 'Press 1–4 directly when the prompt is empty';
+    $('s3-key-hint').style.color = pressed ? 'var(--add)' : 'var(--ink-3)';
+  }
+
+  // ── SCENE 4: Live full-screen split panes (195 frames) ──
+  if (idx === 3) {
+    const totalFrames = window.__liveFrames.length || 195;
+    const fIdx = Math.min(totalFrames - 1, Math.max(0, Math.floor(lt * 30)));
+    const targetSrc = `/live/f_${String(fIdx + 1).padStart(4, '0')}.jpg`;
+    const img = $('s4-img');
+    if (img.getAttribute('src') !== targetSrc) {
+      img.setAttribute('src', targetSrc);
+    }
+
+    let phase = 0;
+    if (lt >= 4.4) phase = 2;
+    else if (lt >= 1.8) phase = 1;
+
+    for (let i = 0; i < 3; i++) {
+      $('s4-st-' + i).className = 's4-step' + (i === phase ? ' on' : '');
+    }
+    const labels = [
+      ['Auto Preview', 'Markdown docs Claude writes open automatically beside the chat'],
+      ['Line Comment', 'Click line 22 in /desk-diff → write a comment → queued as ✎ 1'],
+      ['Live Diff Fix', 'Send "Address my comment." → Claude edits and updates the diff live'],
+    ];
+    $('s4-tag').textContent = labels[phase][0];
+    $('s4-msg').textContent = labels[phase][1];
+  }
+
+  // ── SCENE 5: All 8 Built-in Panes (2 pages x 4) ──
+  if (idx === 4) {
+    const showP2 = lt >= 2.55;
+    const p1Fade = 1 - easeInOut(prog(lt, 2.30, 2.65));
+    const p2Fade = easeInOut(prog(lt, 2.45, 2.85));
+
+    $('s5-p1').style.opacity = p1Fade.toFixed(3);
+    $('s5-p2').style.opacity = p2Fade.toFixed(3);
+
+    for (let i = 0; i < 8; i++) {
+      const on = showP2 ? (i >= 4) : (i < 4);
+      $('t5-' + i).className = 's5-tab' + (on ? ' on' : '');
+    }
+
+    // Stagger cards slightly
+    for (let i = 0; i < 4; i++) {
+      const e1 = easeOut(prog(lt, i * 0.08, i * 0.08 + 0.35));
+      $('p5-' + i).style.transform = `translateY(${((1 - e1) * 12).toFixed(1)}px)`;
+      const e2 = easeOut(prog(lt, 2.5 + i * 0.08, 2.5 + i * 0.08 + 0.35));
+      $('p5-' + (i + 4)).style.transform = `translateY(${((1 - e2) * 12).toFixed(1)}px)`;
+    }
+  }
+
+  // ── SCENE 6: 4 Sibling Plugins + Install CTA ──
+  if (idx === 5) {
+    for (let i = 0; i < 4; i++) {
+      const e = easeOut(prog(lt, i * 0.1, i * 0.1 + 0.38));
+      const c = $('pc-' + i);
+      c.style.opacity = e.toFixed(3);
+      c.style.transform = `translateY(${((1 - e) * 14).toFixed(1)}px)`;
+    }
+
+    const typeP = clamp(prog(lt, 0.35, 2.15));
+    const chars = Math.round(INSTALL_CMD.length * typeP);
+    $('s6-cmd-text').textContent = INSTALL_CMD.slice(0, chars);
+    const done = typeP >= 1;
+    $('s6-cursor').style.opacity = done ? ((Math.floor(lt * 3) % 2 === 0) ? '1' : '0') : '1';
+    $('s6-ready').style.opacity = easeOut(prog(lt, 2.2, 2.6)).toFixed(3);
+  }
+};
+
+// Initialize at t=0
+window.renderAt(0);
+</script>
+</body>
+</html>
