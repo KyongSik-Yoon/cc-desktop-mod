@@ -6,7 +6,14 @@
 
 **desk-look** 은 Claude Code 터미널을 Claude 데스크톱 앱 Code 탭처럼 보이고 동작하게 만듭니다. 프롬프트 말풍선, 카드, 상태 띠, 눌러서 여는 오른쪽 패널이 생깁니다. 플러그인이라 엔진은 그대로 두고 화면에 그리는 방식만 바꿉니다.
 
+<img src="docs/demo.gif" alt="desk-look 전체 소개: 기본 터미널과 비교한 Before/After, 표·Mermaid 순서도·알림 상자가 그려지는 대화 기록, 진행 띠·상태 칩과 키 하나로 답하는 질문 카드, 자동 미리보기·diff 줄 댓글이 동작하는 전체 분할 화면, 8개 내장 패널, 4개 형제 플러그인, 한 줄 설치" width="900">
+
+<details>
+<summary>HD 영상으로 보기 (재생·일시정지·전체화면, 1280×720 · 32초)</summary>
+
 https://github.com/user-attachments/assets/13349736-952e-41b4-a5b7-60dd80438e28
+
+</details>
 
 ```
 /plugin install desk-look --marketplace KyongSik-Yoon/cc-desktop-mod

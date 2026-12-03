@@ -6,7 +6,14 @@
 
 **desk-look** makes the Claude Code terminal look and work like the Code tab of the Claude desktop app: prompt bubbles, cards, a status band and side panes you can click. It is a plugin, so the engine stays as it is and only the drawing changes.
 
+<img src="docs/demo.gif" alt="desk-look overview: before-and-after terminal upgrade, rich transcript with tables, Mermaid diagrams and alert boxes, live progress band with clickable chips and one-key question cards, full-screen split panes with auto preview and diff line comments, all eight built-in panes, four sibling plugins, and one-line install" width="900">
+
+<details>
+<summary>Watch HD video with playback controls (1280×720, 32s)</summary>
+
 https://github.com/user-attachments/assets/13349736-952e-41b4-a5b7-60dd80438e28
+
+</details>
 
 ```
 /plugin install desk-look --marketplace KyongSik-Yoon/cc-desktop-mod
