@@ -1,7 +1,7 @@
 import { atom, memberOf, read, update } from 'claude-code'
 import type { Chunk, Elements, EngineInterface, ModelUsage, Register, RenderSurface, TextHoverProps, Timer, ToolGroupCall, TurnStepResult, UiPressArgument, UiScrollArgs } from 'claude-code'
 
-import type { ActivityKind, ActivityLog, ActivityState, TurnStats, AgentDetail, AgentRecord, CommentDraft, LineComment, DiffFilter, DiffScope, DiffView, FileDiff, OpenedGaps, ImageInfo, PrCheck, PrInfo, PrState, PrThread, RepoInfo, RunCall, RunRow, Runs, AskState, CommitInfo, FoldedPane, Graphics, SessionEdit, SessionEntry, LiveSession, PreviewFile, Surface, TaskItem, TurnCard, TurnEdit, UsageBreakdown, UsageInfo, ContextCompaction, ContextPoint } from '../types'
+import type { ActivityKind, ActivityLog, ActivityState, TurnStats, AgentDetail, AgentRecord, AskQuestion, CommentDraft, LineComment, DiffFilter, DiffScope, DiffView, FileDiff, OpenedGaps, ImageInfo, PrCheck, PrInfo, PrState, PrThread, RepoInfo, RunCall, RunRow, Runs, AskState, CommitInfo, FoldedPane, Graphics, SessionEdit, SessionEntry, LiveSession, PreviewFile, Surface, TaskItem, TurnCard, TurnEdit, UsageBreakdown, UsageInfo, ContextCompaction, ContextPoint } from '../types'
 import { CORNER_SIZE, IMAGE_TOKEN, TMUX_GRAPHICS_FORMAT, bytesOf, cornerPixels, graphicsOf, herdrGraphicsOn, imageNumber, pngSize, thumbnailSize, type Corner } from './images'
 import { cellWidth, codeSource, parseBlocks, renderMarkdown } from './markdown'
 import { blockHeight, diffBlock, diffBlocks, diffPalette, diffRows, gutterWidth, isTruecolor, openGaps, parseHunks, patchBlocks, untab, windowPlan, wrapRoom, wrappedHeights } from './diffview'
@@ -12,7 +12,7 @@ import { agentOf, appendedParts, clipInput, computeRuns, isAgentTool, isPlanTool
 import type { CallPatch, PredictedCall, RunCursor } from './runs'
 import { activityOf, agentDetailOf, applyNotices, backgroundTaskOf, dismissAgents, exitStatusOf, isLive, mergeAgents, modelLabel, orderAgents, outputFileOf, parseNotices, stepTokens, tailOf } from './agents'
 import { ago, clip, filterSessions, groupSessions, herdrPaneOf, isGroupFolded, liveSessionsOf, numbered, sessionOf } from './sessions'
-import { PHONE_SEND_MS, PHONE_SENDS_READ, answerOf, askNotice, isBridgedRecord, isPhoneSend, numberProblem, parseQuestions, sessionPid, waitingPath, waitingRecord, type PromptOrigin } from './ask'
+import { PHONE_SEND_MS, PHONE_SENDS_READ, answerOf, askNotice, isBridgedRecord, isPhoneSend, numberProblem, parseAskReply, parseQuestions, sessionPid, waitingPath, waitingRecord, type PromptOrigin } from './ask'
 import type { AskReply } from './ask'
 import { gather, gatheredLines } from './gather'
 import { applyTask, computeTasks, isTaskTool } from './tasks'
@@ -6079,7 +6079,7 @@ async function awaitReply($: EngineInterface, signal: AbortSignal, dir: string):
 }
 
 // 답 대기 표식을 적는다(왜·어디에는 waitingPath). 적은 경로, 못 적었으면 ''. 표식은 알림일 뿐이라 실패해도 카드는 그대로 뜬다.
-async function markWaiting($: EngineInterface, dir: string): Promise<string> {
+async function markWaiting($: EngineInterface, dir: string, questions: AskQuestion[]): Promise<string> {
   const [runtimeDir, tmpDir, pane, socket, configDir, home, sessionId, since] = await Promise.all([
     $.env.get('XDG_RUNTIME_DIR'),
     $.env.get('TMPDIR'),
@@ -6095,7 +6095,7 @@ async function markWaiting($: EngineInterface, dir: string): Promise<string> {
   const sessions = `${configDir || `${home ?? ''}/.claude`}/sessions`
   const names = (await $.fs.list(sessions).catch(() => [])).filter(entry => entry.kind === 'file' && entry.name.endsWith('.json')).map(entry => entry.name)
   const files = await Promise.all(names.map(async name => [name, await $.fs.read(`${sessions}/${name}`).catch(() => '')] as const))
-  await $.fs.write(path, waitingRecord({ kind: 'ask', sessionId, dir, since, pid: sessionPid(files, sessionId), pane, socket }))
+  await $.fs.write(path, waitingRecord({ kind: 'ask', sessionId, dir, since, pid: sessionPid(files, sessionId), pane, socket, questions }))
   return path
 }
 
@@ -6117,18 +6117,15 @@ function registerAsk(on: Parameters<Register>[0], notify: boolean) {
     if (notify) {
       void $.ui.notify(askNotice(questions), { title: T.askTitle }).catch(() => undefined)
     }
-    const marker = await markWaiting($, dir).catch(() => '')
+    const marker = await markWaiting($, dir, questions).catch(() => '')
     const answered = await awaitReply($, next.signal, dir)
     await clearWaiting($, marker)
     await update($, asking, () => null)
     if (answered === null) return next(e)
 
-    let answer: AskReply = { kind: 'cancel' }
-    try {
-      answer = JSON.parse(answered) as AskReply
-    } catch {
-      answer = { kind: 'cancel' }
-    }
+    const answer = parseAskReply(answered, questions)
+    // 알아볼 수 없는 답은 취소로 거절하지 않고 엔진 창에 넘긴다 — 터미널에서 다시 답할 수 있다
+    if (answer === null) return next(e)
     switch (answer.kind) {
       case 'answer': {
         // 카드로 답하면 next 를 부르지 않아 바깥 tool.call 훅이 결과를 못 본다: 묶음에는 여기서 둔다.

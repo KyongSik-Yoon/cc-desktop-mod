@@ -2205,7 +2205,7 @@ describe('진행 띠', () => {
   })
 })
 
-import { answerOf, askNotice, isPhoneSend, numberProblem, parseQuestions, sessionPid, waitingPath, waitingRecord } from '../hooks/ask'
+import { answerOf, askNotice, isPhoneSend, numberProblem, parseAskReply, parseQuestions, sessionPid, waitingPath, waitingRecord } from '../hooks/ask'
 
 test('질문 카드: 그릴 수 있는 질문과 답 모양', KO, () => {
   setLang('ko')
@@ -6878,4 +6878,90 @@ test('답 대기 표식: 재시작하면 비워지는 사용자 폴더에, 세�
   const files = [['41.json', '{"pid":41,"sessionId":"s-1","startedAt":10}'], ['42.json', '{"pid":42,"sessionId":"s-1","startedAt":20}'], ['43.json', '{"pid":43,"sessionId":"s-2","startedAt":30}'], ['42.x.key', 's-1']] as const
   expect(sessionPid(files, 's-1')).toBe(42)
   expect(sessionPid(files, 's-9')).toBeUndefined()
+})
+
+// 질문 카드의 표식과 답 모양은 표식 v1 의 약속이다(README): 다른 도구(예: Agent World)가 읽고 쓴다. 바꾸려면 표식의 v 를 올린다.
+test('질문 카드 표식: 묻는 것을 싣고 미리보기는 뺀다', () => {
+  const questions = parseQuestions([{ question: '어느 쪽?', header: '방향', multiSelect: true, options: [{ label: '왼쪽', description: '좁음', preview: 'x' }, { label: '오른쪽' }] }])
+  const record = JSON.parse(waitingRecord({ kind: 'ask', sessionId: 's-1', dir: '/tmp/c', since: 5, questions: questions ?? [] }))
+  expect(record).toEqual({
+    v: 1,
+    kind: 'ask',
+    sessionId: 's-1',
+    fifo: '/tmp/c/answer',
+    since: 5,
+    questions: [{ question: '어느 쪽?', header: '방향', kind: 'choice', options: [{ label: '왼쪽', description: '좁음' }, { label: '오른쪽' }], multiSelect: true }],
+  })
+})
+
+test('질문 카드 답: 표식 v1 이 약속한 모양만 알아보고, 나머지는 null', KO, () => {
+  const questions = parseQuestions([{ question: '어느 쪽?', options: [{ label: '왼쪽' }] }, { question: '몇 개?', kind: 'number', min: 1, max: 3 }]) ?? []
+  const answer = (answers: unknown) => parseAskReply(JSON.stringify({ kind: 'answer', answers }), questions)
+  expect(answer({ '어느 쪽?': '왼쪽', '몇 개?': '2' })).toEqual({ kind: 'answer', answers: { '어느 쪽?': '왼쪽', '몇 개?': '2' } })
+  // 직접 쓴 글도 답이다
+  expect(answer({ '어느 쪽?': '위로', '몇 개?': '3' })).not.toBeNull()
+  expect(parseAskReply('{"kind":"engine"}\n', questions)).toEqual({ kind: 'engine' })
+  expect(parseAskReply('{"kind":"dismiss"}', questions)).toEqual({ kind: 'dismiss' })
+  expect(parseAskReply('{"kind":"cancel"}', questions)).toEqual({ kind: 'cancel' })
+  // 빠진 질문·묻지 않은 질문·글이 아닌 답·범위 밖 숫자
+  expect(answer({ '어느 쪽?': '왼쪽' })).toBeNull()
+  expect(answer({ '어느 쪽?': '왼쪽', '몇 개?': '2', '딴 것': 'x' })).toBeNull()
+  expect(answer({ '어느 쪽?': 1, '몇 개?': '2' })).toBeNull()
+  expect(answer({ '어느 쪽?': '왼쪽', '몇 개?': '9' })).toBeNull()
+  expect(answer(['왼쪽', '2'])).toBeNull()
+  expect(parseAskReply('{"kind":"pick"}', questions)).toBeNull()
+  expect(parseAskReply('not json', questions)).toBeNull()
+  expect(parseAskReply('null', questions)).toBeNull()
+})
+
+test('질문 카드 답: 카드 버튼이 보내는 답은 모두 알아본다', KO, () => {
+  const questions = parseQuestions([
+    { question: '하나', options: [{ label: '가' }, { label: '나' }] },
+    { question: '여럿', multiSelect: true, options: [{ label: '가' }, { label: '나' }] },
+    { question: '글', kind: 'text' },
+    { question: '수', kind: 'number', min: 1, max: 3, unit: '개' },
+  ]) ?? []
+  const picks = [[['가'], ''], [[], '직접'], [['나', '가'], '더'], [[], ''], [[], ' 2 ']] as const
+  for (const [one, many, text] of [[picks[0], picks[2], '글'], [picks[1], picks[3], '']] as const) {
+    const [a, b, c, d] = questions
+    if (!a || !b || !c || !d) throw new Error('parse')
+    const answers = { 하나: answerOf(a, one[0], one[1]), 여럿: answerOf(b, many[0], many[1]), 글: answerOf(c, [], text), 수: answerOf(d, picks[4][0], picks[4][1]) }
+    expect(parseAskReply(JSON.stringify({ kind: 'answer', answers }), questions)).toEqual({ kind: 'answer', answers })
+  }
+})
+
+test('질문 카드 훅: 표식에 질문을 싣고, 알아볼 수 없는 답은 취소 대신 엔진 창으로', KO, async ($, on) => {
+  const written: string[] = []
+  let reply = 'not json'
+  let engine = 0
+  on('session.surfaces', () => ({ value: ['terminal'] }))
+  on('clock.now', () => ({ value: Date.now() }))
+  on('ui.notify', () => ({ value: { isSent: true, channel: 'ghostty' } }))
+  on('env.get', ($, e) => ({ value: (e as { name?: string }).name === 'XDG_RUNTIME_DIR' ? '/run/u' : undefined }) as never)
+  on('session.id', () => ({ value: 's-1' }))
+  on('fs.list', () => ({ value: [] as never }))
+  on('fs.write', ($, e) => {
+    if ((e as { path: string }).path.includes('/waiting/')) written.push(String((e as { text?: unknown; content?: unknown; data?: unknown }).text ?? JSON.stringify(e)))
+    return { value: undefined } as never
+  })
+  on('fs.remove', () => ({ value: undefined }) as never)
+  on('process.run', async ($, e) => {
+    const done = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
+    if (e.argv[0] === 'mktemp') return done('/tmp/ask-test\n')
+    return done(e.argv[0] === 'cat' ? reply : '')
+  })
+  on('tool.call', { tool: 'AskUserQuestion' }, () => {
+    engine++
+    return { result: { answers: {} } } as never
+  })
+  const ask = () => $.tool.call({ tool: 'AskUserQuestion', questions: [{ question: '어느 쪽?', header: '방향', options: [{ label: '왼쪽' }, { label: '오른쪽' }] }] } as never) as Promise<{ result?: { answers?: Record<string, string> } }>
+  await ask()
+  expect(engine).toBe(1)
+  reply = JSON.stringify({ kind: 'answer', answers: { '다른 질문': '왼쪽' } })
+  await ask()
+  expect(engine).toBe(2)
+  reply = JSON.stringify({ kind: 'answer', answers: { '어느 쪽?': '왼쪽' } })
+  expect((await ask()).result?.answers).toEqual({ '어느 쪽?': '왼쪽' })
+  expect(engine).toBe(2)
+  expect(written.join('')).toContain('어느 쪽?')
 })
