@@ -1816,6 +1816,64 @@ describe('진행 띠', () => {
     expect(flowRows(log)).toEqual([{ at: 10, kind: 'advisor', text: 'Fable 5.1', ms: null, isError: false }])
   })
 
+  test('advisor 결과 없이 끝난 호출(건너뜀): 같은 응답의 tool_use 앞·뒤, 다음 단계 청크에서 0초로 즉시 닫힘', () => {
+    const noAdvUsage = { iterations: [{ type: 'message', input_tokens: 2, output_tokens: 100 }] }
+    const assistant = (id: string, at: string, content: unknown[], stop_reason: string | null = 'tool_use') =>
+      JSON.stringify({ type: 'assistant', timestamp: at, advisorModel: 'claude-fable-5-2', message: { id, stop_reason, content, usage: noAdvUsage } })
+    // 1) 같은 응답에서 advisor 뒤에 tool_use 가 이어짐
+    // 2) 같은 응답에서 tool_use 뒤에 advisor 가 오고 stop_reason 이 채워짐(다음 줄 전에도 즉시 닫힘)
+    // 3) advisor 만 먼저 읽히고 사이에 system 줄만 낀 경우엔 유지되다가, 다음 단계(user)에서 닫힘
+    // 4) advisor 뒤에 system 줄을 거쳐 advisor_tool_result_error 가 오면 건너뜀이 아니라 오류로 기록
+    const chunk1 = [
+      assistant('msg_a', '2026-12-04T04:09:40.116Z', [{ type: 'server_tool_use', id: 'srv_after', name: 'advisor', input: {} }]),
+      assistant('msg_a', '2026-12-04T04:09:42.442Z', [{ type: 'tool_use', id: 't_1', name: 'Bash', input: {} }]),
+      assistant('msg_b', '2026-12-04T04:09:46.362Z', [{ type: 'tool_use', id: 't_2', name: 'Read', input: {} }]),
+      assistant('msg_b', '2026-12-04T04:09:46.424Z', [{ type: 'server_tool_use', id: 'srv_before', name: 'advisor', input: {} }]),
+      assistant('msg_c', '2026-12-04T04:09:50.000Z', [{ type: 'server_tool_use', id: 'srv_solo', name: 'advisor', input: {} }], 'end_turn'),
+      JSON.stringify({ type: 'system', timestamp: '2026-12-04T04:09:50.500Z' }),
+    ].join('\n')
+    const step1 = advisorCalls(`${chunk1}\n`)
+    expect(step1.get('srv_after')).toEqual({
+      id: 'srv_after',
+      message: 'msg_a',
+      index: 0,
+      start: Date.parse('2026-12-04T04:09:40.116Z'),
+      end: Date.parse('2026-12-04T04:09:40.116Z'),
+      model: 'claude-fable-5-2',
+      skipped: true,
+    })
+    expect(step1.get('srv_before')).toEqual({
+      id: 'srv_before',
+      message: 'msg_b',
+      index: 0,
+      start: Date.parse('2026-12-04T04:09:46.424Z'),
+      end: Date.parse('2026-12-04T04:09:46.424Z'),
+      model: 'claude-fable-5-2',
+      skipped: true,
+    })
+    // system 줄만으로는 닫히지 않는다(실제 기록에서 advisor_tool_result 앞에 system 이 낀 사례 보호).
+    expect(step1.get('srv_solo')?.end).toBeUndefined()
+    // 다음 조각에 user 줄이 오면 이전 응답의 미결 호출을 0초 건너뜀으로 닫는다.
+    const step2 = advisorCalls(`${JSON.stringify({ type: 'user', timestamp: '2026-12-04T04:10:00.000Z', message: { content: '다음' } })}\n`, step1)
+    expect(step2.get('srv_solo')).toMatchObject({ end: Date.parse('2026-12-04T04:09:50.000Z'), skipped: true, model: 'claude-fable-5-2' })
+    // 에러 응답은 system 줄 뒤 advisor_tool_result_error 로 정상 오류 기록(skipped 아님).
+    const errChunk = [
+      assistant('msg_e', '2026-12-04T04:11:00.000Z', [{ type: 'server_tool_use', id: 'srv_err', name: 'advisor', input: {} }]),
+      JSON.stringify({ type: 'system', timestamp: '2026-12-04T04:11:01.000Z' }),
+      assistant('msg_e', '2026-12-04T04:11:04.000Z', [{ type: 'advisor_tool_result', tool_use_id: 'srv_err', content: { type: 'advisor_tool_result_error', error_code: 'overloaded' } }]),
+    ].join('\n')
+    const errRes = advisorCalls(`${errChunk}\n`)
+    expect(errRes.get('srv_err')).toEqual({
+      id: 'srv_err',
+      message: 'msg_e',
+      index: 0,
+      start: Date.parse('2026-12-04T04:11:00.000Z'),
+      end: Date.parse('2026-12-04T04:11:04.000Z'),
+      model: 'claude-fable-5-2',
+      error: 'overloaded',
+    })
+  })
+
   test('/desk-activity 패널: 턴의 막대·흐름·명령, 끝나면 지난 턴, 띠를 누르면 열림', KO, async ($, on) => {
     let now = 1_000_000
     let finish: () => void = () => undefined
@@ -6835,6 +6893,68 @@ describe('파일을 범위로 읽기($.fs.read offset·length, 2.1.326)', () => 
       { path: transcript, as: 'bytes', offset: first, length: size - first },
     ])
     expect(ran.filter(argv => argv[0] === 'tail' || argv[0] === 'head')).toEqual([])
+  })
+
+  test('advisor: 턴 도중 결과 없이 끝난 호출은 시간이 계속 오르지 않고 ✗ 건너뜀 0초로 닫힌다', KO, async ($, on) => {
+    const transcript = '/home/u/.claude/projects/-elsewhere/s-skip.jsonl'
+    const t0 = Date.parse('2026-12-04T04:08:39.000Z')
+    let now = t0
+    const noAdvUsage = { iterations: [{ type: 'message', input_tokens: 2, output_tokens: 100 }] }
+    const okUsage = {
+      iterations: [
+        { type: 'message', input_tokens: 2, output_tokens: 50 },
+        { type: 'advisor_message', model: 'claude-fable-5-2', input_tokens: 197_603, output_tokens: 6_359, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+      ],
+    }
+    let file = [
+      JSON.stringify({ type: 'assistant', timestamp: '2026-12-04T04:09:40.000Z', advisorModel: 'claude-fable-5-2', message: { id: 'm1', stop_reason: 'tool_use', content: [{ type: 'server_tool_use', id: 'srv_1', name: 'advisor', input: {} }], usage: noAdvUsage } }),
+      JSON.stringify({ type: 'assistant', timestamp: '2026-12-04T04:09:42.000Z', advisorModel: 'claude-fable-5-2', message: { id: 'm1', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: {} }], usage: noAdvUsage } }),
+      JSON.stringify({ type: 'assistant', timestamp: '2026-12-04T04:09:46.000Z', advisorModel: 'claude-fable-5-2', message: { id: 'm2', stop_reason: 'tool_use', content: [{ type: 'server_tool_use', id: 'srv_2', name: 'advisor', input: {} }], usage: noAdvUsage } }),
+    ].join('\n') + '\n'
+    on('settings.read', () => ({ value: { advisorModel: 'claude-fable-5-2' } }) as never)
+    on('session.info', () => ({ value: { transcriptPath: transcript, platform: 'linux', isHosted: false } }) as never)
+    on('clock.now', () => ({ value: now }))
+    on('clock.every', () => ({ value: { cancel: () => undefined } }) as never)
+    on('ui.open', () => ({ value: { isPlaced: true } }))
+    on('agent.list', () => ({ value: [] as never }))
+    on('turn.start', ($, e) => ({ turnId: e.turnId }) as never)
+    on('fs.stat', ($, e) => {
+      if ((e as { path: string }).path !== transcript) throw new Error('ENOENT')
+      return { value: { kind: 'file', size: new TextEncoder().encode(file).length, mtimeMs: 0, isLink: false } } as never
+    })
+    on('fs.read', ($, e) => {
+      const ask = e as { path: string; offset?: number; length?: number }
+      if (ask.path !== transcript) throw new Error('ENOENT')
+      const all = new TextEncoder().encode(file)
+      const part = all.subarray(ask.offset ?? 0, (ask.offset ?? 0) + (ask.length ?? all.length))
+      return { value: { base64: btoa(String.fromCharCode(...part)) } } as never
+    })
+    await $.turn.start({ turnId: 't-skip' } as never)
+    // 5분이 지난 턴 도중 상태
+    now = t0 + 360_000
+    await $.command.run({ command: 'desk-activity', args: '' } as never)
+    // 다음 청크엔 advisor 줄 없이 user 줄과 정상 완료된 세 번째 호출이 붙는다
+    file += [
+      JSON.stringify({ type: 'user', timestamp: '2026-12-04T04:09:47.000Z', message: { content: 'tool_result' } }),
+      JSON.stringify({ type: 'assistant', timestamp: '2026-12-04T04:09:50.000Z', advisorModel: 'claude-fable-5-2', message: { id: 'm3', stop_reason: 'tool_use', content: [{ type: 'server_tool_use', id: 'srv_3', name: 'advisor', input: {} }], usage: okUsage } }),
+      JSON.stringify({ type: 'assistant', timestamp: '2026-12-04T04:11:14.000Z', advisorModel: 'claude-fable-5-2', message: { id: 'm3', stop_reason: 'tool_use', content: [{ type: 'advisor_tool_result', tool_use_id: 'srv_3', content: { type: 'advisor_redacted_result', encrypted_content: 'x' } }], usage: okUsage } }),
+    ].join('\n') + '\n'
+    await $.command.run({ command: 'desk-activity', args: '' } as never)
+    const pane = await $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'Pane', requestId: 'desk-activity', viewport: VIEWPORT, props: { title: '작업 흐름', isFocused: true, bodyColumns: 90 } as never })
+    const drawn = JSON.stringify(await pane.drawn())
+    // 앞선 두 호출은 5분 경과로 오르지 않고 0초 건너뜀(✗)으로 닫혔다.
+    expect(drawn).toContain('✗ ')
+    expect(drawn).toContain('Fable 5.2 · 건너뜀')
+    expect(drawn).toContain(' · 0s')
+    expect(drawn).not.toContain('▶ ')
+    expect(drawn).not.toContain('4m')
+    expect(drawn).not.toContain('5m')
+    // 정상 완료된 세 번째 호출은 ✓ 와 토큰·시간·본문은 비공개가 보인다.
+    expect(drawn).toContain('✓ ')
+    expect(drawn).toContain('읽음 197.6k · 씀 6.4k')
+    expect(drawn).toContain('1m 24s')
+    expect(drawn).toContain('본문은 비공개')
+    await pane.unmount()
   })
 
   test('4 MiB 넘게 쌓인 백그라운드 셸 출력도 끝 줄을 범위로 읽어 상세에 보이고 종료 줄로 끝남이 된다', KO, async ($, on) => {

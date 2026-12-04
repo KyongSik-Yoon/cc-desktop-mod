@@ -2748,14 +2748,15 @@ async function readAdvisor($: EngineInterface) {
   advisorOffset = lines.next
   const text = lines.text
   const hasCalls = text.includes('"type":"server_tool_use"') || text.includes('"type":"advisor_tool_result"')
-  if (hasCalls) advisorSeen = advisorCalls(text, advisorSeen)
-  if (hasCalls || advisorPending.size > 0) await placeAdvisor($)
+  const hasOpen = [...advisorSeen.values()].some(call => call.end === undefined)
+  if (hasCalls || hasOpen) advisorSeen = advisorCalls(text, advisorSeen)
+  if (hasCalls || hasOpen || advisorPending.size > 0) await placeAdvisor($)
 }
 
 // endedAt: 그 턴이 끝난 시각. 결과 없이 턴이 끝났으면(사람이 끊음) 그때 중단된 것으로 닫는다.
 const advisorEvent = (call: AdvisorCall, endedAt: number | null): ActivityLog['events'][number] => {
   const stopped = call.end === undefined && endedAt !== null
-  const error = call.error ?? (stopped ? T.advisorStopped : undefined)
+  const error = call.error ?? (call.skipped ? T.advisorSkipped : stopped ? T.advisorStopped : undefined)
   const end = call.end ?? (stopped ? Math.max(call.start, endedAt) : undefined)
   // 흐름 줄이 앞에 종류(조언)를 붙이므로 모델을 모르면 비워 둔다.
   const facts = [modelLabel(call.model), error ?? (call.input === undefined ? '' : T.advisorTokens(formatTokens(call.input), formatTokens(call.output ?? 0)))]
@@ -6495,10 +6496,10 @@ export function activityPane(els: Elements['terminal'], input: PaneInput) {
       <Text key={key} wrap="truncate-end">
         {at(row)}
         <Text color={markColor}>{`${mark} `}</Text>
-        {(row.kind === 'test' || row.kind === 'advisor') && <Text color={KIND_COLOR[row.kind]}>{`${T.kindName[row.kind]} `}</Text>}
+        {(row.kind === 'test' || row.kind === 'advisor') && <Text color={KIND_COLOR[row.kind]}>{`${T.kindName[row.kind]}${row.text ? ' ' : ''}`}</Text>}
         <Text color={COLORS.text}>{row.text}</Text>
         <Text color={COLORS.muted}>{` · ${formatElapsed(row.ms ?? now - row.at)}`}</Text>
-        {row.kind === 'advisor' && <Text color={COLORS.muted}>{` · ${T.advisorHidden}`}</Text>}
+        {row.kind === 'advisor' && !row.isError && <Text color={COLORS.muted}>{` · ${T.advisorHidden}`}</Text>}
       </Text>
     )
   }

@@ -231,9 +231,10 @@ export const KIND_GLYPH: Record<ActivityKind, string> = { explore: '░', edit: 
 // advisor(엔진의 실험 기능)의 호출 한 번. 엔진 API 에 없어 대화 기록 JSONL 에서 읽는다. 조언 본문은 서버가
 // 암호화해 보내(advisor_redacted_result) 클라이언트에 오지 않으므로 모델·시간·토큰·오류만 있다.
 // message·index: 그 호출이 든 응답과 응답 안에서 몇 번째 advisor 호출인지(토큰을 짝짓는 데 쓴다).
-export type AdvisorCall = { id: string; message: string; index: number; start: number; end?: number; model?: string; input?: number; output?: number; error?: string }
+// skipped: 같은 응답의 클라이언트 도구 호출 등과 겹쳐 서버가 실행하지 않고 결과 없이 끝난 호출.
+export type AdvisorCall = { id: string; message: string; index: number; start: number; end?: number; model?: string; input?: number; output?: number; error?: string; skipped?: boolean }
 
-type TranscriptLine = { timestamp?: string; message?: { id?: string; content?: unknown; usage?: { iterations?: unknown } } }
+type TranscriptLine = { type?: string; timestamp?: string; advisorModel?: string; message?: { id?: string; stop_reason?: string | null; content?: unknown; usage?: { iterations?: unknown } } }
 type AdvisorIteration = { type?: string; model?: string; input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number }
 
 // 대화 기록을 from 바이트부터 읽은 조각에서 온전한 줄만 글로 꺼내고, 다음에 읽을 자리(늘 줄 경계)를 준다.
@@ -249,40 +250,96 @@ export function wholeLines(bytes: Uint8Array, from: number, skipped: boolean): {
 // 대화 기록 JSONL 조각에서 advisor 호출을 모아 known 에 이어 붙인다. 엔진은 응답(message.id) 하나를 블록마다
 // 한 줄로, 줄마다 블록이 끝난 시각과 응답 전체의 usage.iterations 를 달아 쓴다. k 번째 advisor_message 가 그 응답의
 // k 번째 advisor 호출의 토큰이다. 시작은 호출 블록 줄, 끝은 결과 블록 줄의 시각.
+// 모델이 같은 응답에서 클라이언트 도구(tool_use)와 advisor 를 함께 내보내면 서버가 advisor 를 실행하지 않고
+// advisor_tool_result·advisor_message 없이 응답을 끝낸다. 이런 미결 호출은 같은 응답의 다른 블록이나 다음 단계
+// (user·api-request·다른 응답)가 확인되면 0초 건너뜀(skipped)으로 닫아 시간이 계속 오르지 않게 한다.
 export function advisorCalls(text: string, known: ReadonlyMap<string, AdvisorCall> = new Map()): Map<string, AdvisorCall> {
   const calls = new Map(known)
+  const hasServerUse = text.includes('"type":"server_tool_use"')
+  const hasAdvisorText = hasServerUse || text.includes('"type":"advisor_tool_result"')
+  let openCount = 0
+  for (const call of calls.values()) if (call.end === undefined && call.input === undefined) openCount++
+  if (!hasAdvisorText && openCount === 0) return calls
+
+  const closeOpen = (onlyMessage?: string, exceptMessage?: string) => {
+    if (openCount === 0) return
+    for (const call of calls.values()) {
+      if (call.end !== undefined || call.input !== undefined) continue
+      if (onlyMessage !== undefined && call.message !== onlyMessage) continue
+      if (exceptMessage !== undefined && call.message === exceptMessage) continue
+      calls.set(call.id, { ...call, end: call.start, skipped: true })
+      openCount--
+    }
+  }
+
+  const toolMsgs = new Set<string>()
   for (const raw of text.split('\n')) {
+    if (!raw) continue
     // 블록의 type 으로 거른다: 단계마다 쓰는 요청 기록 줄도 도구 목록에 advisor 를 담아 이름으로는 다 걸리고,
     // 응답마다 usage 에 "server_tool_use":{…} 필드가 있어 type 까지 본다.
-    if (!raw.includes('"type":"server_tool_use"') && !raw.includes('"type":"advisor_tool_result"')) continue
+    const isAdvisorLine = raw.includes('"type":"server_tool_use"') || raw.includes('"type":"advisor_tool_result"')
+    const isToolUseLine = hasServerUse && raw.includes('"type":"tool_use"')
+    const isStepLine = openCount > 0 && (raw.includes('"type":"assistant"') || raw.includes('"type":"user"') || raw.includes('"type":"api-request"'))
+    if (!isAdvisorLine && !isToolUseLine && !isStepLine) continue
     let line: TranscriptLine
     try {
       line = JSON.parse(raw) as TranscriptLine
     } catch {
       continue
     }
-    const message = line.message
-    const at = Date.parse(line.timestamp ?? '')
-    if (!message?.id || !Array.isArray(message.content) || Number.isNaN(at)) continue
-    const id = message.id
-    for (const block of message.content as Array<Record<string, unknown>>) {
-      if (block.type === 'server_tool_use' && block.name === 'advisor' && typeof block.id === 'string' && !calls.has(block.id)) {
-        const index = [...calls.values()].filter(call => call.message === id).length
-        calls.set(block.id, { id: block.id, message: id, index, start: at })
-      }
-      const call = block.type === 'advisor_tool_result' && typeof block.tool_use_id === 'string' ? calls.get(block.tool_use_id) : undefined
-      if (call) {
-        const content = block.content as { type?: string; error_code?: string } | null | undefined
-        calls.set(call.id, { ...call, end: at, ...(content?.type === 'advisor_tool_result_error' ? { error: content.error_code ?? 'error' } : {}) })
-      }
+    if (line.type === 'user' || line.type === 'api-request') {
+      closeOpen()
+      continue
     }
+    const message = line.message
+    if (!message?.id || !Array.isArray(message.content)) continue
+    const id = message.id
+    closeOpen(undefined, id)
+    const at = Date.parse(line.timestamp ?? '')
     const iterations = Array.isArray(message.usage?.iterations) ? (message.usage.iterations as AdvisorIteration[]) : []
     const used = iterations.filter(item => item?.type === 'advisor_message')
+    const lineModel = typeof line.advisorModel === 'string' && line.advisorModel !== '' ? line.advisorModel : undefined
+    for (const block of message.content as Array<Record<string, unknown>>) {
+      if (block.type === 'tool_use') {
+        toolMsgs.add(id)
+        closeOpen(id)
+        continue
+      }
+      if (block.type === 'server_tool_use' && block.name === 'advisor' && typeof block.id === 'string' && !calls.has(block.id)) {
+        if (Number.isNaN(at)) continue
+        const index = [...calls.values()].filter(call => call.message === id).length
+        const skippedNow = toolMsgs.has(id) && message.stop_reason != null && used[index] === undefined
+        calls.set(block.id, {
+          id: block.id,
+          message: id,
+          index,
+          start: at,
+          ...(lineModel ? { model: lineModel } : {}),
+          ...(skippedNow ? { end: at, skipped: true } : {}),
+        })
+        if (!skippedNow && used[index] === undefined) openCount++
+        continue
+      }
+      if (block.type === 'advisor_tool_result' && typeof block.tool_use_id === 'string') {
+        const call = calls.get(block.tool_use_id)
+        if (call && !Number.isNaN(at)) {
+          const wasOpen = call.end === undefined && call.input === undefined
+          const { skipped: _, ...rest } = call
+          const content = block.content as { type?: string; error_code?: string } | null | undefined
+          calls.set(call.id, { ...rest, end: at, ...(content?.type === 'advisor_tool_result_error' ? { error: content.error_code ?? 'error' } : {}) })
+          if (wasOpen) openCount--
+        }
+        continue
+      }
+      if (block.type === 'text' || block.type === 'thinking') closeOpen(id)
+    }
     for (const call of calls.values()) {
       const item = call.message === id ? used[call.index] : undefined
       if (!item) continue
+      const wasOpen = call.end === undefined && call.input === undefined
       const input = (item.input_tokens ?? 0) + (item.cache_read_input_tokens ?? 0) + (item.cache_creation_input_tokens ?? 0)
       calls.set(call.id, { ...call, ...(item.model ? { model: item.model } : {}), input, output: item.output_tokens ?? 0 })
+      if (wasOpen) openCount--
     }
   }
   return calls
