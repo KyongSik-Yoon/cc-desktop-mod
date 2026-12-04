@@ -13,7 +13,7 @@ import { scrollBar, treeRows } from '../hooks/jumps'
 import { blockHeight, diffBlocks, diffPalette, diffRows, gutterWidth, isTruecolor, openGaps, parseHunks, rowHeight, windowPlan, wordSpan, WRAP_ROWS, wrapLine } from '../hooks/diffview'
 import { branchChoices, matchesPath } from '../hooks/gitview'
 import { advanceSeries, areaRow, brailleLine, bucketMax, cpuTop, formatBytes, orderSessions, procStatOf, sessionFileOf } from '../hooks/monitor'
-import { bandStayMs, currentHead, headAt, isRejectedOutput, quoteDecorations, quoteInto, selectionIn } from '../hooks/register'
+import { bandStayMs, currentHead, headAt, isRejectedOutput, quoteDecorations, quoteInto, reachesEnd, selectionIn } from '../hooks/register'
 
 // 기존 테스트는 한국어 화면을 확인한다(기본은 영어). 영어 기본값은 맨 아래 테스트가 본다.
 const KO = { options: { language: 'ko' } }
@@ -2157,7 +2157,7 @@ describe('진행 띠', () => {
     await pane.unmount()
   })
 
-  test('/desk-activity 패널: 창이 몸통보다 작으면 머리(막대·범례)는 고정하고 아래 줄만 스크롤한다', KO, async ($, on) => {
+  test('/desk-activity 패널: 창이 몸통보다 작으면 머리(막대·범례)는 고정하고 아래 줄만 엔진이 스크롤하며, 끝까지 내리면 끝을 따라간다', KO, async ($, on) => {
     let now = 1_000_000
     on('process.run', gitStub as never)
     on('clock.now', () => ({ value: now }))
@@ -2169,41 +2169,33 @@ describe('진행 띠', () => {
       now += 1000
       await $.tool.call({ tool: 'Bash', command: `step ${index}`, description: `명령 ${String(index).padStart(2, '0')}` } as never)
     }
-    // 머리 6줄(제목·빈 줄·메인 막대·축·범례·빈 줄), 몸통 9줄: 흐름 제목과 명령 01~08
-    const props = { title: '활동', isFocused: true, bodyColumns: 70, placement: 'dock', scroll: { offset: 0, bodyRows: 15 } } as never
-    let pane = await $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'Pane', requestId: 'desk-activity', viewport: VIEWPORT, props })
+    // 머리 6줄(제목·빈 줄·메인 막대·축·범례·빈 줄), 몸통 9줄: 몸통 Box 가 overflowY="scroll" 이고 줄은 모두 그린다.
+    const mount = (bodyRows: number) =>
+      $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'Pane', requestId: 'desk-activity', viewport: VIEWPORT, props: { title: '활동', isFocused: true, bodyColumns: 70, placement: 'dock', scroll: { offset: 0, bodyRows } } as never })
+    let pane = await mount(15)
     let drawn = JSON.stringify(await pane.drawn())
     expect(drawn).toContain('이번 턴')
     expect(drawn).toContain('메인')
-    expect(drawn).toContain('흐름')
-    expect(drawn).toContain('명령 08')
-    expect(drawn).not.toContain('명령 09')
+    expect(drawn.match(/"overflowY":"scroll"/g)).toHaveLength(1)
+    const body = drawn.slice(drawn.indexOf('"overflowY":"scroll"'))
+    expect(body).toContain('흐름')
+    expect(body).toContain('명령 01')
+    expect(body).toContain('명령 30')
+    expect(body).not.toContain('메인')
+    expect(drawn).not.toContain('"height":15')
     await pane.unmount()
-    const scroll = (by: number) => $.ui.scroll({ component: 'Pane', requestId: 'desk-activity', offset: 0, by, bodyRows: 15, contentRows: 15, origin: { kind: 'person' } } as never)
-    // 휠 세 칸: 머리는 그대로, 몸통은 명령 03~11
-    for (let tick = 0; tick < 3; tick++) await scroll(1)
-    pane = await $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'Pane', requestId: 'desk-activity', viewport: VIEWPORT, props })
+    // 몸통이 다섯 줄도 안 남는 창은 트리째 엔진이 스크롤한다.
+    pane = await mount(8)
     drawn = JSON.stringify(await pane.drawn())
-    expect(drawn).toContain('메인')
-    expect(drawn).not.toContain('흐름')
-    expect(drawn).not.toContain('명령 02')
-    expect(drawn).toContain('명령 03')
-    expect(drawn).toContain('명령 11')
-    expect(drawn).not.toContain('명령 12')
+    expect(drawn).not.toContain('overflowY')
+    expect(drawn).toContain('명령 30')
     await pane.unmount()
-    // 끝까지 내리면 늘어나는 줄을 따라간다
-    await scroll(100)
-    await scroll(100)
-    await scroll(100)
-    // 시계가 도는 동안 새 호출은 다음 시계(2초)에 들어온다
-    now += 2000
-    await $.tool.call({ tool: 'Bash', command: 'step 31', description: '명령 31' } as never)
-    pane = await $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'Pane', requestId: 'desk-activity', viewport: VIEWPORT, props })
-    drawn = JSON.stringify(await pane.drawn())
-    expect(drawn).toContain('메인')
-    expect(drawn).toContain('명령 31')
-    expect(drawn).not.toContain('명령 22')
-    await pane.unmount()
+    // 사람이 몸통을 끝까지 내리면 'end' 로 옮겨 늘어나는 줄을 따라가게 한다: 하네스는 플러그인의 $.ui.scroll 을
+    // 기록하지 않아 끝에 닿았는지만 여기서 보고, 따라가는 것은 실화면(2.1.337)으로 확인했다.
+    expect(reachesEnd({ by: 3, offset: 24, bodyRows: 9, contentRows: 33 })).toBe(true)
+    expect(reachesEnd({ by: 33, offset: 40, bodyRows: 9, contentRows: 33 })).toBe(true)
+    expect(reachesEnd({ by: 3, offset: 10, bodyRows: 9, contentRows: 33 })).toBe(false)
+    expect(reachesEnd({ by: -1, offset: 24, bodyRows: 9, contentRows: 33 })).toBe(false)
   })
 
   test('긴 턴에는 도는 명령을 띄우고, 끝나면 접고 턴 끝 줄에 셈을 남긴다', KO, async ($, on) => {
