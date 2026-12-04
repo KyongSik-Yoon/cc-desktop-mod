@@ -136,14 +136,8 @@ const activityLog = atom({ plugin: 'desk-look', key: 'activityLog' } as const, n
 const activityClock = atom({ plugin: 'desk-look', key: 'activityClock' } as const, 0)
 // /desk-monitor 패널을 다시 그리게 하는 시계(ms): 표본을 하나 읽을 때마다 바뀐다. 표본 자체는 모듈 변수에.
 const monitorClock = atom({ plugin: 'desk-look', key: 'monitorClock' } as const, 0)
-// /desk-activity 패널 몸통(머리 아래 줄)의 첫 줄. 끝(ACTIVITY_END)이면 늘어나는 줄을 따라간다.
-// 머리(제목·막대·범례)를 늘 보이게 하려고 패널이 스스로 스크롤한다: ui.scroll 을 next 없이 받아 이 값을 옮긴다.
-const activityTop = atom({ plugin: 'desk-look', key: 'activityTop' } as const, 0)
 // /desk-activity 패널에서 호출을 펼친 에이전트(에이전트 줄을 누르면 펴고, 다시 누르면 접는다).
 const activityAgentOpen = atom({ plugin: 'desk-look', key: 'activityAgentOpen' } as const, null as string | null)
-const ACTIVITY_END = Number.MAX_SAFE_INTEGER
-// 마지막으로 그린 몸통 창: pinned 면 머리를 고정해 그렸고, room 은 몸통에 보이는 줄 수, max 는 첫 줄의 끝.
-let activityWindow = { pinned: false, room: 0, max: 0 }
 // 패널 시계가 도는 동안 마지막으로 새로 읽어 그린 입력과 그 시각·시계 값(activity 패널 훅이 시계 사이에 다시 쓴다).
 let activityFrame: { input: PaneInput; at: number; clockAt: number } | null = null
 const usage = atom({ plugin: 'desk-look', key: 'usage' } as const, null as UsageInfo | null)
@@ -4656,7 +4650,7 @@ export const register: Register = (on, options) => {
     const els = $.ui.resolve(e)
     const { Box, Text } = els
     // 턴이나 이 턴이 띄운 일이 도는 동안은 패널 시계(2초)로 다시 그려 막대와 시간이 간다.
-    const [log, records, startedAt, top, expanded, clockAt] = await Promise.all([read($, activityLog), read($, agents), read($, turnStartedAt), read($, activityTop), read($, activityAgentOpen), read($, activityClock)])
+    const [log, records, startedAt, expanded, clockAt] = await Promise.all([read($, activityLog), read($, agents), read($, turnStartedAt), read($, activityAgentOpen), read($, activityClock)])
     const now = await $.clock.now()
     activitySeen = now
     if (log === null) {
@@ -4669,22 +4663,17 @@ export const register: Register = (on, options) => {
     const interactive = {
       columns,
       bodyRows,
-      top,
       expanded,
       openAgent: (id: string) => void openAgents($, id),
       toggleAgent: (id: string) => void update($, activityAgentOpen, current => (current === id ? null : id)),
     }
     // 시계가 도는 동안 에이전트·호출 기록은 걸음마다 바뀌어(에이전트가 여럿이면 1초에도 몇 번) 이 훅을 다시 부른다.
     // 그때마다 지금 시각으로 그리면 막대가 2초보다 자주 가므로, 다음 시계까지는 지난 그림의 입력을 그대로 쓰고
-    // 스크롤·펼침·폭만 새로 넣는다. 턴이 바뀐 것(백그라운드 끝남 알림 턴 등)도 다음 시계를 기다린다.
+    // 펼침·폭만 새로 넣는다. 턴이 바뀐 것(백그라운드 끝남 알림 턴 등)도 다음 시계를 기다린다.
     const held = activityTimer !== null && activityFrame !== null && activityFrame.clockAt === clockAt && now - activityFrame.at < ACTIVITY_TICK ? activityFrame : null
     // 도는 것이 있을 때만 시계를 건다(멈춘 뒤 마지막 한 번 그릴 때 다시 걸지 않게).
     if (activityTimer === null && (startedAt !== null || Object.values(records).some(agent => isLive(agent.status)))) startActivityClock($)
-    if (held) {
-      const drawn = activityPane(els, { ...held.input, ...interactive })
-      activityWindow = drawn.window
-      return drawn.tree
-    }
+    if (held) return activityPane(els, { ...held.input, ...interactive })
     const turnEnd = log.endedAt ?? now
     const inTurn = (agent: AgentRecord) => (agent.startedAt ?? 0) >= log.startedAt - 1000 && (agent.startedAt ?? 0) <= turnEnd
     // 에이전트는 앞 턴에 띄웠어도 이 턴 동안(또는 지금) 돌았으면 함께 그린다: 그 호출도 이 기록에 쌓인다.
@@ -4700,9 +4689,7 @@ export const register: Register = (on, options) => {
     const end = spawned.some(agent => isLive(agent.status)) ? now : Math.max(turnEnd, ...spawned.map(agent => agent.endedAt ?? turnEnd))
     const input: PaneInput = { log, now, end, turnAgents, shells, tail, ...interactive }
     activityFrame = { input, at: now, clockAt }
-    const drawn = activityPane(els, input)
-    activityWindow = drawn.window
-    return drawn.tree
+    return activityPane(els, input)
   })
 
   // 모니터 패널: 떠 있는 Claude 세션마다 CPU 점자 선 그래프(두 줄)와 메모리 면 그래프(한 줄). 이 세션은 클레이색 ●.
@@ -5170,24 +5157,15 @@ export const register: Register = (on, options) => {
     if (!DESK_PANES.has(e.requestId)) return next(e)
     // 막대 손잡이 크기에 쓰는 트리 높이(jumps.tsx): 엔진은 이때만 알려 준다.
     learnRows(e.requestId, e.contentRows)
-    // 머리를 고정해 그린 /desk-activity 는 창이 늘 꽉 차 엔진이 옮길 것이 없다: 몸통 첫 줄만 옮겨 그 패널만 다시 그린다.
-    // 쪽 넘김(·Home/End)은 창 높이만큼 오므로 몸통 높이만큼 넘긴다.
-    if (e.requestId === ACTIVITY_PANE && activityWindow.pinned) {
-      restoreOffsets.delete(e.requestId)
-      paneOffsets.set(e.requestId, 0)
-      const { room, max } = activityWindow
-      const from = Math.min(await read($, activityTop), max)
-      const by = Math.abs(e.by) >= e.bodyRows ? Math.sign(e.by) * room : e.by
-      const top = Math.max(0, Math.min(max, from + by))
-      if (top !== from) await update($, activityTop, () => (top >= max ? ACTIVITY_END : top))
-      return {}
-    }
     const restore = e.contentRows > 0 ? restoreOffsets.get(e.requestId) : undefined
     if (restore !== undefined) restoreOffsets.delete(e.requestId)
     const asked = restore === undefined ? e : { ...e, offset: restore }
     const moved = await next(asked)
     if (moved.deny !== undefined) return moved
     if (e.requestId === PANE && e.origin.kind === 'person' && asked.offset !== paneOffsets.get(PANE)) diffCursor = null
+    // /desk-activity 몸통(엔진이 스크롤하는 Box)은 끝에 닿아도 늘어나는 줄을 따라가지 않는다(2.1.337 실측).
+    // 사람이 끝까지 내리면 'end' 로 옮겨 둔다: 엔진이 다음 움직임까지 끝을 따라간다.
+    if (e.requestId === ACTIVITY_PANE && e.origin.kind === 'person' && reachesEnd({ ...e, offset: asked.offset })) void scrollPane($, { in: ACTIVITY_PANE, to: 'end' })
     paneOffsets.set(e.requestId, asked.offset)
     // 창이 반 화면 넘게 움직였을 때만 적어 다시 그린다(그 사이는 엔진이 옮긴다).
     const follow = (w: { offset: number; bodyRows: number }) =>
@@ -6320,10 +6298,14 @@ function nowLine(els: Elements['terminal'], input: BandInput) {
 }
 
 // ── /desk-activity 패널 ──
+// 아래로 움직여 창이 끝에 닿는가(창의 마지막 offset 은 contentRows - bodyRows).
+export function reachesEnd(e: { by: number; offset: number; bodyRows: number; contentRows: number }): boolean {
+  return e.by > 0 && e.offset >= e.contentRows - e.bodyRows
+}
 const LANE_LABEL = 11
 const LANE_AGENTS = 4
 const FLOW_ROWS = 60
-// 머리를 고정하려면 몸통에 이만큼은 남아야 한다. 그보다 작은 창은 예전처럼 엔진이 통째로 스크롤한다.
+// 머리를 고정하려면 몸통에 이만큼은 남아야 한다. 그보다 작은 창은 엔진이 트리를 통째로 스크롤한다.
 const ACTIVITY_MIN_ROOM = 5
 // 막대 색: 가장 길게 이어지는 명령은 진행 띠의 ▶ 와 같은 강조색, 나머지는 서로 다른 테마 색(글자색 검정은 쓰지 않는다).
 const KIND_COLOR: Record<LaneSegment['kind'], string> = {
@@ -6363,9 +6345,8 @@ type PaneInput = {
   turnAgents: ReadonlyArray<AgentRecord>
   shells: ReadonlyArray<AgentRecord>
   tail: { id: string; text: string } | null
-  // 엔진이 몸통에 준 줄 수(모르면 0)와 몸통 첫 줄(activityTop).
+  // 엔진이 몸통에 준 줄 수(모르면 0).
   bodyRows: number
-  top: number
   // 호출을 펼친 에이전트.
   expanded: string | null
   openAgent: (id: string) => void
@@ -6539,7 +6520,7 @@ export function activityPane(els: Elements['terminal'], input: PaneInput) {
     if (rows.length === 0) return [<Text key={`agent-flow-${agent.id}-none`} color={COLORS.muted}>{`    ${T.activityAgentNoCalls}`}</Text>]
     return rows.map((row, index) => flowLine(row, `agent-flow-${agent.id}-${index}`, '    '))
   }
-  // 머리 아래는 모두 한 줄짜리 줄의 목록이다: 창의 줄 수로 잘라 그릴 수 있게.
+  // 머리 아래는 모두 한 줄짜리 줄의 목록이다(긴 줄이 몇 줄로 늘지 않게).
   const one = (key: string, row: unknown) => (
     <Box key={key} height={1} overflow="hidden">
       {row as never}
@@ -6569,15 +6550,12 @@ export function activityPane(els: Elements['terminal'], input: PaneInput) {
       if (input.tail?.id === shell.id) body.push(<Text key={`tail-${shell.id}`} color={COLORS.muted} wrap="truncate-end">{`  └ ${input.tail.text}`}</Text>)
     }
   }
-  // 머리: 제목 줄, 빈 줄, 막대들, 축, 범례, 빈 줄. 몸통에 몇 줄이라도 남을 만큼 창이 크면 머리를 고정하고 몸통의 창만 그린다.
-  const head = lanes.length + 5
-  const room = input.bodyRows - head
-  const pinned = room >= ACTIVITY_MIN_ROOM
-  const max = pinned ? Math.max(0, body.length - room) : 0
-  const top = Math.min(input.top, max)
-  const shown = pinned ? body.slice(top, top + room) : body
-  const tree = (
-    <Box flexDirection="column" rowGap={1} {...(pinned ? { height: Math.min(input.bodyRows, head + shown.length), overflow: 'hidden' as const } : {})}>
+  // 머리: 제목 줄, 빈 줄, 막대들, 축, 범례, 빈 줄. 몸통에 몇 줄이라도 남을 만큼 창이 크면 머리를 고정하고
+  // 몸통만 엔진이 스크롤한다(Box overflowY="scroll", 2.1.337): 휠·스크롤 키·$.ui.scroll 이 몸통만 옮기고,
+  // 넘치는 동안 엔진이 그 아래에 남은 줄 수를 단다. 그 Box 와 둘레에는 높이를 주지 않는다.
+  const pinned = input.bodyRows - (lanes.length + 5) >= ACTIVITY_MIN_ROOM
+  return (
+    <Box flexDirection="column" rowGap={1}>
       <Box columnGap={2} width={columns}>
         <Box flexGrow={1}>
           <Text color={COLORS.text} weight="semibold">{`${log.endedAt === null ? T.activityThisTurn : T.activityLastTurn} · ${formatElapsed(turnEnd - log.startedAt)}`}</Text>
@@ -6591,10 +6569,13 @@ export function activityPane(els: Elements['terminal'], input: PaneInput) {
         <Text color={COLORS.muted}>{axis}</Text>
         {legend}
       </Box>
-      {shown.length > 0 && <Box flexDirection="column">{shown as never}</Box>}
+      {body.length > 0 && (
+        <Box flexDirection="column" {...(pinned ? { overflowY: 'scroll' as const } : {})}>
+          {body as never}
+        </Box>
+      )}
     </Box>
   )
-  return { tree, window: { pinned, room, max } }
 }
 
 const padCells = (text: string, width: number) => text + ' '.repeat(Math.max(0, width - cellWidth(text)))
