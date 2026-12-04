@@ -7085,3 +7085,26 @@ test('질문 카드 훅: 표식에 질문을 싣고, 알아볼 수 없는 답은
   expect(engine).toBe(2)
   expect(written.join('')).toContain('어느 쪽?')
 })
+
+test('질문 카드: 여러 개 고르기 제출 버튼은 일반 버튼에 0: 을 붙이고 inline(plain) 은 중복하지 않는다', KO, async ($, on) => {
+  const question = { question: '무엇을?', header: '기능', kind: 'choice', multiSelect: true, options: [{ label: '가' }, { label: '나' }] }
+  const askState = { id: 'q-multi', dir: '/tmp/ask-multi', questions: [question], step: 0, picks: [[]], texts: [''], shownAt: 0 }
+  on('state.get', { plugin: 'desk-look', key: 'ask' }, () => ({ value: { value: askState, version: 1 } }) as never)
+  on('ui.render', { component: 'AbovePrompt' }, ($, e) => {
+    const { Text } = $.ui.resolve(e)
+    return <Text>engine-band</Text>
+  })
+  for (const [maxRows, expectedLabel, isPlain] of [[30, '0: 제출', undefined], [7, '0: 제출', undefined], [2, '제출', true]] as const) {
+    const band = await $.ui.mount({
+      plugin: 'desk-look',
+      surface: 'terminal',
+      component: 'AbovePrompt',
+      viewport: VIEWPORT,
+      props: { hasSurvey: false, isWorking: true, maxRows, bodyColumns: 96 } as never,
+    })
+    const btn = await band.find({ type: 'Button', key: 'ask-next-q-multi-0' })
+    expect(btn?.props).toMatchObject({ hotkey: '0', label: expectedLabel })
+    expect((btn?.props as { plain?: true } | undefined)?.plain).toBe(isPlain)
+    await band.unmount()
+  }
+})

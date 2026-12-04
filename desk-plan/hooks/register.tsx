@@ -184,7 +184,7 @@ async function planAskCard($: EngineInterface, els: Elements['terminal'], state:
   // 3: 계획 파일 줄 댓글(미리보기 패널 c)이 있으면 그것만으로도 고쳐 달라고 한다. 고칠 점 칸이 있으면 그 글도 같이 간다.
   const actions = (
     <Box columnGap={2}>
-      <Button key={`plan-approve-${k}`} hotkey="1" label={T.planApprove} onPress={() => void approvePlan($, state)} />
+      <Button key={`plan-approve-${k}`} hotkey="1" label={`1: ${T.planApprove}`} onPress={() => void approvePlan($, state)} />
       <Button key={`plan-view-${k}`} plain hotkey="2" label={T.planView} onPress={() => void showPlan($, state.path, true)} />
       {noted > 0 && <Button key={`plan-comments-${k}`} plain hotkey="3" label={T.planSendComments(noted)} onPress={() => void revisePlan($, state, mode === 'full' ? state.text : '', noted)} />}
       {mode !== 'full' && <Button key={`plan-engine-${k}`} plain dimColor hotkey="9" label={T.toDefault} onPress={() => void replyPlan($, state.dir, { kind: 'engine' })} />}

@@ -249,3 +249,26 @@ test('언어: desk-look 이 아직 언어를 쓰지 않았으면 Claude Code /co
   await $.tool.call({ tool: 'ExitPlanMode', ...INPUT } as never)
   expect(seen.notified).toEqual([JSON.stringify({ text: '빼기 추가', title: 'Claude 계획' })])
 })
+
+test('계획 카드: 승인 버튼은 일반 버튼 라벨에 1: 을 붙이고 나머지 plain 버튼은 중복하지 않는다', async ($, on) => {
+  world(on, { lang: 'ko' })
+  const state = { id: 'p-1', dir: '/tmp/plan-card', plan: PLAN, path: PATH, text: '', shownAt: 0 }
+  on('state.get', { plugin: 'desk-plan', key: 'planAsk' }, () => ({ value: { value: state, version: 1 } }) as never)
+  await $.session.start({ source: 'startup', cwd: '/repo', surface: 'terminal' } as never)
+  const viewport = { columns: 100, rows: 30 }
+  for (const maxRows of [15, 6, 2]) {
+    const band = await $.ui.mount({
+      plugin: 'desk-plan',
+      surface: 'terminal',
+      component: 'AbovePrompt',
+      viewport,
+      props: { hasSurvey: false, isWorking: true, maxRows, bodyColumns: 96 } as never,
+    })
+    const approve = await band.find({ type: 'Button', key: 'plan-approve-p-1' })
+    const view = await band.find({ type: 'Button', key: 'plan-view-p-1' })
+    expect(approve?.props).toMatchObject({ hotkey: '1', label: '1: 승인하고 시작' })
+    expect((approve?.props as { plain?: true } | undefined)?.plain).toBeUndefined()
+    expect(view?.props).toMatchObject({ hotkey: '2', label: '◫ 계획 보기', plain: true })
+    await band.unmount()
+  }
+})

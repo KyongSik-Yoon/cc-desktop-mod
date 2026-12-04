@@ -5914,7 +5914,7 @@ async function askCard($: EngineInterface, els: Elements['terminal'], columns: n
           <Button key={`ask-engine-${k}`} plain hotkey="9" label={T.answerInDefault} onPress={() => void replyAsk($, state.dir, { kind: 'engine' })} />
         )}
         {question.multiSelect && (
-          <Button key={`ask-next-${k}`} hotkey="0" label={isLast ? T.submit : T.nextArrow} onPress={() => void advanceAsk($, state, picks, text)} />
+          <Button key={`ask-next-${k}`} hotkey="0" label={`0: ${isLast ? T.submit : T.nextArrow}`} onPress={() => void advanceAsk($, state, picks, text)} />
         )}
       </Box>
     )
@@ -5998,7 +5998,7 @@ async function askCard($: EngineInterface, els: Elements['terminal'], columns: n
       </Box>
       <Box columnGap={2}>
         {question.multiSelect && (
-          <Button key={`ask-next-${k}`} hotkey="0" label={isLast ? T.submit : T.nextArrow} onPress={() => void advanceAsk($, state, picks, text)} />
+          <Button key={`ask-next-${k}`} hotkey="0" label={`0: ${isLast ? T.submit : T.nextArrow}`} onPress={() => void advanceAsk($, state, picks, text)} />
         )}
         {question.kind !== 'number' && <Button key={`ask-clear-${k}`} plain dimColor label={T.inputClear} onPress={() => void clearAskText($, state)} />}
         <Button key={`ask-engine-${k}`} plain dimColor hotkey="9" label={T.toDefault} onPress={() => void replyAsk($, state.dir, { kind: 'engine' })} />
