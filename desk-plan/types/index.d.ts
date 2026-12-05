@@ -12,6 +12,10 @@ export type CommentLine = { kind: ' ' | '+' | '-'; text: string; oldNo: number; 
 export type LineComment = { id: string; patch: string; path: string; scope: string; end: Omit<CommentLine, 'text'>; lines: CommentLine[]; body: string }
 
 declare module 'claude-code' {
+  // desk-plan 이 $.tool.register 로 거는 도구(plan.ts waitTool). 연결된 서버에서 뽑는 MCP 타입에는 없다.
+  interface McpToolInputs {
+    'mcp__desk-plan__card_wait': { dir: string }
+  }
   interface PluginState {
     'desk-plan': {
       // 지금 카드로 묻고 있는 계획, 없으면 null(desk-look 이 읽어 스피너 진행 띠·질문 카드·입력창 위 띠를 비킨다).

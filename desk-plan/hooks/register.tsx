@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { Elements, EngineInterface, Register } from 'claude-code'
 
 import type { LineComment, PlanAskState, PlanPreview, PlanSent } from '../types'
-import { CANCEL_REASON, DISMISS_REASON, fitTextRows, isBridgedRecord, isMarkdown, parseReply, planAskMode, planComments, planFieldColumns, planInput, planTextRows, planTitle, reviseReason, sessionPid, waitingPath, waitingRecord } from './plan'
+import { CANCEL_REASON, DISMISS_REASON, WAIT_REFUSED, WAIT_TOOL, fitTextRows, isBridgedRecord, isMarkdown, parseReply, planAskMode, planComments, planFieldColumns, planInput, planTextRows, planTitle, reviseReason, sessionPid, waitTool, waitedReply, waitingPath, waitingRecord } from './plan'
 import type { PlanReply } from './plan'
 import { T, langFromConfig, langSetting, setLang } from './i18n'
 
@@ -29,6 +29,9 @@ const SETTLE_MS = 350
 // 동안은 시계가 멈춘다($.clock.sleep 은 예외라 못 쓴다). 그래서 임시 폴더에 이름 있는 파이프(answer)를 만들고 cat 으로 읽으며
 // 기다린다. 카드 버튼이 tee 로 답을 써 넣으면 cat 이 끝난다. process.run 은 한 번에 10분까지라 9분마다 다시 기다린다.
 // 셸은 쓰지 않는다.
+// 기다리는 곳은 ExitPlanMode 훅이 아니라 이 플러그인이 등록한 도구(WAIT_TOOL)의 본체다. classic.PreToolUse·tool.call 훅은
+// $ 대기가 합쳐 20분을 넘으면 건너뛰어져 엔진 창이 뜨는데(2.1.337 실측), 자기 도구의 본체에는 그 상한이 없고
+// 훅이 $.tool.call 로 그 도구를 기다리는 시간도 세지 않는다.
 const WAIT_ROUND_S = 540
 const WAIT_ROUNDS = 40
 
@@ -68,7 +71,7 @@ async function openReplyPipe($: EngineInterface): Promise<string> {
   return ''
 }
 
-// 카드 버튼이 파이프에 쓴 답(JSON 글)을 기다린다. 엔진 창으로 넘겨야 하면 null. 끝나면 폴더를 지운다.
+// 카드 버튼이 파이프에 쓴 답(JSON 글)을 기다린다. 엔진 창으로 넘겨야 하면 null.
 // 턴을 중단하면(Esc) {"kind":"cancel"} 을 써서 기다리던 cat 을 끝낸다.
 async function awaitReply($: EngineInterface, signal: AbortSignal, dir: string): Promise<string | null> {
   const onAbort = () => void replyPlan($, dir, { kind: 'cancel' }).catch(() => undefined)
@@ -90,10 +93,13 @@ async function awaitReply($: EngineInterface, signal: AbortSignal, dir: string):
     }
   }
   signal.removeEventListener('abort', onAbort)
-  // 파이프를 지우고 빈 폴더를 지운다($.fs.remove 는 한 이름씩, 빈 폴더만).
+  return answered
+}
+
+// 파이프를 지우고 빈 폴더를 지운다($.fs.remove 는 한 이름씩, 빈 폴더만).
+async function closeReplyPipe($: EngineInterface, dir: string) {
   await $.fs.remove(`${dir}/answer`).catch(() => undefined)
   await $.fs.remove(dir).catch(() => undefined)
-  return answered
 }
 
 // 답 대기 표식을 적는다(왜·어디에는 waitingPath). 적은 경로, 못 적었으면 ''. 표식은 알림일 뿐이라 실패해도 카드는 그대로 뜬다.
@@ -119,6 +125,14 @@ async function markWaiting($: EngineInterface, dir: string): Promise<string> {
 
 async function clearWaiting($: EngineInterface, path: string) {
   if (path !== '') await $.fs.remove(path).catch(() => undefined)
+}
+
+// 중단(Esc)된 호출 안에서는 $.fs.remove 가 aborted 로 거절돼 파이프와 표식이 남는다(2.1.337 실측, 쓰기·상태는 듣는다).
+// 그 호출이 끝난 뒤(SWEEP_MS) 타이머에서 다시 지운다. 표식은 세션마다 하나라, 그새 다른 카드가 떴으면 그 카드의 것이니 둔다.
+const SWEEP_MS = 1000
+async function sweepAborted($: EngineInterface, dir: string, marker: string) {
+  await closeReplyPipe($, dir)
+  if ((await read($, asking)) === null && (await read($, planAsking)) === null) await clearWaiting($, marker)
 }
 
 // $.fs.write 로 쓰지 않는다(2.1.333 실측): 파이프에 그대로 쓰지만 읽는 cat 이 없으면 끝나지 않고 멈추며 시간 제한이 없다.
@@ -241,7 +255,16 @@ export const register: Register = (on, options) => {
 
   on('session.start', async ($, e, next) => {
     if (language === 'auto' && (await pickLang($).catch(() => false))) $.ui.invalidate('ui.render')
+    // 못 걸면(엔진이 거절) 카드는 뜨지 않고 엔진 창이 묻는다.
+    await $.tool.register(waitTool()).catch(() => undefined)
     return next(e)
+  })
+
+  // 내부 도구의 본체: 떠 있는 카드의 답을 기다린다. 카드가 없거나 다른 폴더를 대면(모델이 불렀다) 거절한다.
+  on('tool.call', { tool: WAIT_TOOL }, async ($, e, next) => {
+    const state = await read($, planAsking)
+    if (state === null || state.dir !== e.dir) return { deny: WAIT_REFUSED }
+    return { result: (await awaitReply($, next.signal, state.dir)) ?? JSON.stringify({ kind: 'engine' }) }
   })
 
   on('state.set', { plugin: 'desk-look', key: 'lang' }, async ($, e, next) => {
@@ -270,10 +293,13 @@ export const register: Register = (on, options) => {
     if (notify) void $.ui.notify(planTitle(plan) || T.planAskQuestion, { title: T.planAskTitle }).catch(() => undefined)
     await showPlan($, path, false).catch(() => undefined)
     const marker = await markWaiting($, dir).catch(() => '')
-    const answered = await awaitReply($, next.signal, dir)
+    const answered = waitedReply(await $.tool.call({ tool: WAIT_TOOL, dir }).catch(() => null))
+    await closeReplyPipe($, dir)
     await clearWaiting($, marker)
     await update($, planAsking, () => null)
-    if (answered === null) return next(e)
+    if (next.signal.aborted) $.clock.after(SWEEP_MS, () => void sweepAborted($, dir, marker))
+    // 중단(Esc)으로 호출이 거절됐으면 취소, 도구를 못 불렀으면 엔진 창.
+    if (answered === null) return next.signal.aborted ? { deny: CANCEL_REASON } : next(e)
     const answer = parseReply(answered)
     // 알아볼 수 없는 답은 취소로 거절하지 않고 엔진 창에 넘긴다 — 터미널에서 다시 답할 수 있다
     if (answer === null) return next(e)

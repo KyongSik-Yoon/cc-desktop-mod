@@ -1,7 +1,7 @@
 import type { On } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
-import { CANCEL_REASON, fitTextRows, isMarkdown, parseReply, planAskMode, planComments, planFieldColumns, planInput, planTextRows, planTitle, reviseReason, sessionPid, waitingPath, waitingRecord } from '../hooks/plan'
+import { CANCEL_REASON, WAIT_REFUSED, WAIT_TOOL, fitTextRows, isMarkdown, parseReply, planAskMode, planComments, planFieldColumns, planInput, planTextRows, planTitle, reviseReason, sessionPid, waitedReply, waitingPath, waitingRecord } from '../hooks/plan'
 
 const PLAN = ['# 빼기 추가', '', '- math.ts 에 subtract', '- 테스트 추가', '', '| 파일 | 변경 |', '|---|---|', '| math.ts | subtract |'].join('\n')
 const PATH = '/h/.claude/plans/p.md'
@@ -35,7 +35,11 @@ test('계획 카드: 계획 제목·입력 정리·고칠 점 사유·줄 수', 
 // desk-look 의 값(언어·떠 있는 질문·입력이 온 곳)은 look 에서 읽는다.
 const world = (on: On, look: { lang?: string; ask?: unknown; promptOrigin?: string | null; lineComments?: unknown[]; env?: Record<string, string> } = {}) => {
   const ok = (stdout = '') => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
-  const seen = { reply: '', runs: [] as string[], removed: [] as string[], notified: [] as string[], previews: [] as unknown[], sent: [] as unknown[], reached: [] as Record<string, unknown>[] }
+  const seen = { reply: '', runs: [] as string[], removed: [] as string[], notified: [] as string[], previews: [] as unknown[], sent: [] as unknown[], reached: [] as Record<string, unknown>[], tools: [] as string[] }
+  on('tool.register', ($, e) => {
+    seen.tools.push(e.name)
+    return { value: undefined as never }
+  })
   on('state.get', { plugin: 'desk-look', key: 'lang' }, () => ({ value: { value: look.lang, version: 1 } }) as never)
   on('state.get', { plugin: 'desk-look', key: 'lineComments' }, () => ({ value: { value: look.lineComments ?? [], version: 1 } }) as never)
   on('state.set', { plugin: 'desk-plan', key: 'sent' }, ($, e, next) => (seen.sent.push(e.value), next(e)))
@@ -166,6 +170,23 @@ test('계획 카드 답: 표식 v1 이 약속한 모양만 알아보고, 나머�
   expect(parseReply('not json')).toBeNull()
   expect(parseReply('null')).toBeNull()
   expect(parseReply('{"kind":"approve"}{"kind":"cancel"}')).toBeNull()
+})
+
+// 답은 ExitPlanMode 훅이 아니라 이 도구의 본체가 기다린다: 게이팅 훅의 $ 대기는 20분에서 끊긴다(2.1.337 실측).
+// 20분을 넘기는지는 실제 Claude 에서 본다. 여기서는 도구를 걸고, 카드 없는 호출(모델)은 기다리지 않고 거절하는 것까지.
+test('계획 카드 대기 도구: 세션 시작에 걸고, 카드 없이 부르면 거절한다', async ($, on) => {
+  const seen = world(on, { lang: 'ko' })
+  await $.session.start({ source: 'startup', cwd: '/repo', surface: 'terminal' } as never)
+  expect(seen.tools).toEqual(['card_wait'])
+  const refused = await $.tool.call({ tool: WAIT_TOOL, dir: '/tmp/plan-card' } as never)
+  expect(refused.deny).toBe(WAIT_REFUSED)
+  expect(seen.runs).not.toContain('cat')
+  expect(seen.reached).toHaveLength(0)
+  // 도구가 돌려준 답만 읽는다: 거절됐거나 못 불렀으면 null(엔진 창으로)
+  expect(waitedReply({ result: '{"kind":"approve"}', text: '{"kind":"approve"}' })).toBe('{"kind":"approve"}')
+  expect(waitedReply({ deny: WAIT_REFUSED })).toBeNull()
+  expect(waitedReply({ result: '' })).toBeNull()
+  expect(waitedReply(null)).toBeNull()
 })
 
 test('계획 카드 훅: 알아볼 수 없는 답은 취소로 거절하지 않고 엔진 창으로, 취소는 그대로 취소', async ($, on) => {

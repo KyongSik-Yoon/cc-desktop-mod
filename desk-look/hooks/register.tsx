@@ -12,7 +12,7 @@ import { agentOf, appendedParts, clipInput, computeRuns, isAgentTool, isPlanTool
 import type { CallPatch, PredictedCall, RunCursor } from './runs'
 import { activityOf, agentDetailOf, applyNotices, backgroundTaskOf, dismissAgents, exitStatusOf, isLive, mergeAgents, modelLabel, orderAgents, outputFileOf, parseNotices, stepTokens, tailOf } from './agents'
 import { ago, clip, filterSessions, groupSessions, herdrPaneOf, isGroupFolded, liveSessionsOf, numbered, sessionOf } from './sessions'
-import { PHONE_SEND_MS, PHONE_SENDS_READ, answerOf, askNotice, isBridgedRecord, isPhoneSend, numberProblem, parseAskReply, parseQuestions, sessionPid, waitingPath, waitingRecord, type PromptOrigin } from './ask'
+import { CARD_WAIT_TOOLS, PHONE_SEND_MS, PHONE_SENDS_READ, WAIT_REFUSED, answerOf, askNotice, isBridgedRecord, isPhoneSend, numberProblem, parseAskReply, parseQuestions, sessionPid, waitTool, waitedReply, waitingPath, waitingRecord, type PromptOrigin } from './ask'
 import type { AskReply } from './ask'
 import { gather, gatheredLines } from './gather'
 import { applyTask, computeTasks, isTaskTool } from './tasks'
@@ -3755,6 +3755,8 @@ export const register: Register = (on, options) => {
     }
     // 도구를 못 걸어도(엔진이 거절) 아래 명령·언어 설정은 그대로 한다.
     await $.tool.register(previewTool(isPreviewAuto)).catch(() => undefined)
+    // 질문 카드가 답을 기다리는 내부 도구. 못 걸면 카드는 뜨지 않고 엔진 창이 묻는다.
+    await $.tool.register(waitTool()).catch(() => undefined)
     // 패널만 여는 명령은 턴 중에도 바로 연다(immediate). 큐에 넣지 않고, 턴 상태에 기대지 않는다.
     // 패널·띠·선택은 이 터미널 앞 사람의 것이라 터미널 전용(isTerminalOnly, 2.1.332): -p·SDK·Desktop·VS Code·Remote Control 에서는
     // 목록에 안 뜨고 쓸 수 없다고 답한다. /desk-update 는 claude CLI 만 돌리므로 어디서나 둔다.
@@ -4127,6 +4129,8 @@ export const register: Register = (on, options) => {
   })
 
   on('tool.call', async ($, e, next) => {
+    // 카드가 답을 기다리는 내부 도구는 모델의 호출이 아니다: 진행 띠·활동 기록에 올리지 않는다.
+    if (CARD_WAIT_TOOLS.has(String(e.tool))) return next(e)
     // 서브에이전트 안의 호출: 에이전트 패널의 도구 수와 지금 하는 일.
     const agentId = e.agentId
     const activity = activityOf(String(e.tool))
@@ -5991,6 +5995,9 @@ async function askCard($: EngineInterface, els: Elements['terminal'], columns: n
 // 그래서 임시 폴더에 이름 있는 파이프(answer)를 만들고 cat 으로 읽으며 기다린다. 카드 버튼이 tee 로 답을 써 넣으면 cat 이 끝난다.
 // process.run 은 한 번에 10분까지라, WAIT_ROUND_S 초(9분)마다 시간이 다 돼 끊기면 다시 기다린다.
 // 셸은 쓰지 않는다: 디렉터리 검사가 셸·인라인 스크립트를 리뷰어에게 넘긴다.
+// 기다리는 곳은 AskUserQuestion 훅이 아니라 이 플러그인이 등록한 도구(WAIT_TOOL)의 본체다. tool.call·classic.PreToolUse 훅은
+// $ 대기가 합쳐 20분을 넘으면 건너뛰어져 엔진 창이 뜨는데(2.1.337 실측), 자기 도구의 본체에는 그 상한이 없고
+// 훅이 $.tool.call 로 그 도구를 기다리는 시간도 세지 않는다.
 const WAIT_ROUND_S = 540
 const WAIT_ROUNDS = 40
 
@@ -6029,7 +6036,7 @@ async function openReplyPipe($: EngineInterface): Promise<string> {
   return ''
 }
 
-// 카드 버튼이 파이프에 쓴 답(JSON 글)을 기다린다. 엔진 창으로 넘겨야 하면 null. 끝나면 폴더를 지운다.
+// 카드 버튼이 파이프에 쓴 답(JSON 글)을 기다린다. 엔진 창으로 넘겨야 하면 null.
 // 턴을 중단하면(Esc) {"kind":"cancel"} 을 써서 기다리던 cat 을 끝낸다.
 async function awaitReply($: EngineInterface, signal: AbortSignal, dir: string): Promise<string | null> {
   const onAbort = () => void replyAsk($, dir, { kind: 'cancel' }).catch(() => undefined)
@@ -6051,10 +6058,13 @@ async function awaitReply($: EngineInterface, signal: AbortSignal, dir: string):
     }
   }
   signal.removeEventListener('abort', onAbort)
-  // 파이프를 지우고 빈 폴더를 지운다($.fs.remove 는 한 이름씩, 빈 폴더만).
+  return answered
+}
+
+// 파이프를 지우고 빈 폴더를 지운다($.fs.remove 는 한 이름씩, 빈 폴더만).
+async function closeReplyPipe($: EngineInterface, dir: string) {
   await $.fs.remove(`${dir}/answer`).catch(() => undefined)
   await $.fs.remove(dir).catch(() => undefined)
-  return answered
 }
 
 // 답 대기 표식을 적는다(왜·어디에는 waitingPath). 적은 경로, 못 적었으면 ''. 표식은 알림일 뿐이라 실패해도 카드는 그대로 뜬다.
@@ -6082,8 +6092,23 @@ async function clearWaiting($: EngineInterface, path: string) {
   if (path !== '') await $.fs.remove(path).catch(() => undefined)
 }
 
+// 중단(Esc)된 호출 안에서는 $.fs.remove 가 aborted 로 거절돼 파이프와 표식이 남는다(2.1.337 실측, 쓰기·상태는 듣는다).
+// 그 호출이 끝난 뒤(SWEEP_MS) 타이머에서 다시 지운다. 표식은 세션마다 하나라, 그새 다른 카드가 떴으면 그 카드의 것이니 둔다.
+const SWEEP_MS = 1000
+async function sweepAborted($: EngineInterface, dir: string, marker: string) {
+  await closeReplyPipe($, dir)
+  if ((await read($, asking)) === null && (await read($, planAsking)) === null) await clearWaiting($, marker)
+}
+
 // AskUserQuestion 을 카드로 묻고, 고른 답을 도구 결과로 돌려준다.
 function registerAsk(on: Parameters<Register>[0], notify: boolean) {
+  // 내부 도구의 본체: 떠 있는 카드의 답을 기다린다. 카드가 없거나 다른 폴더를 대면(모델이 불렀다) 거절한다.
+  on('tool.call', { tool: 'mcp__desk-look__card_wait' }, async ($, e, next) => {
+    const state = await read($, asking)
+    if (state === null || state.dir !== e.dir) return { deny: WAIT_REFUSED }
+    return { result: (await awaitReply($, next.signal, state.dir)) ?? JSON.stringify({ kind: 'engine' }) }
+  })
+
   on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
     const questions = parseQuestions(e.questions)
     if (questions === null) return next(e)
@@ -6097,10 +6122,14 @@ function registerAsk(on: Parameters<Register>[0], notify: boolean) {
       void $.ui.notify(askNotice(questions), { title: T.askTitle }).catch(() => undefined)
     }
     const marker = await markWaiting($, dir, questions).catch(() => '')
-    const answered = await awaitReply($, next.signal, dir)
+    // 도구 이름은 상수(WAIT_TOOL) 대신 그대로 적는다: 디렉터리 검사가 어느 도구를 부르는지 읽을 수 있게.
+    const answered = waitedReply(await $.tool.call({ tool: 'mcp__desk-look__card_wait', dir }).catch(() => null))
+    await closeReplyPipe($, dir)
     await clearWaiting($, marker)
     await update($, asking, () => null)
-    if (answered === null) return next(e)
+    if (next.signal.aborted) $.clock.after(SWEEP_MS, () => void sweepAborted($, dir, marker))
+    // 중단(Esc)으로 호출이 거절됐으면 취소, 도구를 못 불렀으면 엔진 창.
+    if (answered === null) return next.signal.aborted ? { deny: 'The question was cancelled before the user answered.' } : next(e)
 
     const answer = parseAskReply(answered, questions)
     // 알아볼 수 없는 답은 취소로 거절하지 않고 엔진 창에 넘긴다 — 터미널에서 다시 답할 수 있다

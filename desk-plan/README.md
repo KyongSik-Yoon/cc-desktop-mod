@@ -39,7 +39,7 @@ The card is used only in sessions with a single terminal attached, and follows w
 
 ## What it runs and reads
 
-- `mktemp -d`, `mkfifo`, `cat` and `tee`: the card waits for your answer on a named pipe in a temporary folder (`cat` reads it, the card's buttons write the answer with `tee`). Afterwards it removes the pipe and the folder with `$.fs.remove`, not a command
+- `mktemp -d`, `mkfifo`, `cat` and `tee`: the card waits for your answer on a named pipe in a temporary folder (`cat` reads it, the card's buttons write the answer with `tee`). Afterwards it removes the pipe and the folder with `$.fs.remove`, not a command. The wait runs inside `card_wait`, a tool desk-plan registers for itself and the `ExitPlanMode` hook calls with `$.tool.call`: Claude Code skips a `classic.PreToolUse` hook whose own waits pass 20 minutes, and a plugin's own tool has no such limit
 - While the card waits it writes a small marker file, `$XDG_RUNTIME_DIR/desk-look/waiting/<session id>.json` (`$TMPDIR/…` when that isn't set, as on macOS), and removes it with `$.fs.remove` when you answer. Other tools on this computer can read it to tell that the session is waiting for you: `{ v, kind: "ask" | "plan", sessionId, fifo, since, pid?, pane?, socket? }`, where `pid` is the Claude Code process and `pane` and `socket` are herdr's `HERDR_PANE_ID` and `HERDR_SOCKET_PATH`. A session that was killed can't remove its marker, so a reader should trust one only while the process `pid` is alive and its `fifo` still exists. If the file can't be written the card works the same without it. For `kind: "plan"`, another tool may answer the card by writing one JSON object to `fifo` in a single write: `{"kind":"approve"}`, `{"kind":"revise","text":"…"}` (sends `text` back as what to change, as if typed into the card), `{"kind":"engine"}` (opens the engine dialog), `{"kind":"dismiss"}` or `{"kind":"cancel"}`. An answer the card can't read opens the engine dialog instead of cancelling, so you can still answer in the terminal. This answer format is part of marker `v: 1`; changing it raises `v`
 - Reads session state files (`~/.claude/sessions`) to see whether Remote Control is attached, and desk-look's values: its language, whether its question card is open, and where your last prompt came from
 - Sends nothing over the network
@@ -48,7 +48,8 @@ The card is used only in sessions with a single terminal attached, and follows w
 
 - `classic.PreToolUse` (`ExitPlanMode` only): shows the card and waits. Approving returns the call's own input with `allow`, so Claude Code runs the tool and leaves plan mode as its dialog would. Asking for changes or `Close` refuses the call with a reason for Claude; `9` passes it on with `next(e)` to the engine dialog
 - `ui.render` (`AbovePrompt`, `PromptHint`): draws the card and the hint keys while the card is open, and passes everything else on
-- `session.start`, `state.set` (desk-look's `lang`): follow desk-look's language
+- `tool.call` (desk-plan's own `card_wait` only): waits for the answer of the plan card that is open, and refuses the call when none is (the tool is the card's, not Claude's)
+- `session.start`, `state.set` (desk-look's `lang`): register `card_wait` and follow desk-look's language
 
 ## License
 

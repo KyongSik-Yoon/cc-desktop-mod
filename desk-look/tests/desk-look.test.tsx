@@ -2255,7 +2255,7 @@ describe('진행 띠', () => {
   })
 })
 
-import { answerOf, askNotice, isPhoneSend, numberProblem, parseAskReply, parseQuestions, sessionPid, waitingPath, waitingRecord } from '../hooks/ask'
+import { WAIT_REFUSED, WAIT_TOOL, answerOf, askNotice, isPhoneSend, numberProblem, parseAskReply, parseQuestions, sessionPid, waitedReply, waitingPath, waitingRecord } from '../hooks/ask'
 
 test('질문 카드: 그릴 수 있는 질문과 답 모양', KO, () => {
   setLang('ko')
@@ -2660,11 +2660,17 @@ test('질문 카드: 도구 호출 → 입력창 위 카드 → 버튼 → 결�
   const cleared = JSON.stringify(await band.find({ type: 'Input' }))
   expect(cleared).toContain('"value":""')
   expect(cleared).not.toContain(`"key":"${text}"`)
+  // 답은 AskUserQuestion 훅이 아니라 내부 도구의 본체가 기다린다(게이팅 훅의 $ 대기는 20분에서 끊긴다, 2.1.337 실측).
+  // 그 도구는 카드만 부른다: 다른 폴더를 대는 호출(모델)은 기다리지 않고 거절한다.
+  expect((await $.tool.call({ tool: WAIT_TOOL, dir: '/tmp/elsewhere' } as never)).deny).toBe(WAIT_REFUSED)
   // 질문이 막 떠서 0.35초 동안은 숫자 키를 버리므로 기다렸다 누른다
   await wait(400)
   await band.press({ key: key ?? '' })
   const result = (await call) as { result?: { answers?: Record<string, string> } }
   expect(result.result?.answers).toEqual({ '어느 쪽?': '오른쪽' })
+  expect(waitedReply({ result: '{"kind":"engine"}' })).toBe('{"kind":"engine"}')
+  expect(waitedReply({ deny: WAIT_REFUSED })).toBeNull()
+  expect(waitedReply(null)).toBeNull()
   // 답을 받으면 파이프, 그다음 빈 폴더를 지운다
   expect(removed).toEqual(['/tmp/ask-test/answer', '/tmp/ask-test'])
   expect(programs).not.toContain('rm')
@@ -2673,6 +2679,21 @@ test('질문 카드: 도구 호출 → 입력창 위 카드 → 버튼 → 결�
   // 선택지 설명은 버튼 안에 들어가 줄 전체가 눌린다
   expect(drawn).toContain('넓음')
   await band.unmount()
+})
+
+// desk-plan 의 계획 카드가 기다리는 내부 도구는 이 플러그인의 모든 도구 훅을 지난다: 모델의 호출이 아니라 진행 띠에 올리지 않는다.
+test('카드 대기 도구: 진행 띠의 지금 줄에 올리지 않는다', KO, async ($, on) => {
+  const called: string[][] = []
+  on('clock.now', () => ({ value: Date.now() }))
+  on('state.set', { plugin: 'desk-look', key: 'activity' }, ($, e, next) => {
+    called.push(((e.value as { calls?: { tool: string }[] }).calls ?? []).map(one => one.tool))
+    return next(e)
+  })
+  on('tool.call', () => ({ result: 'ok' }) as never)
+  await $.tool.call({ tool: 'mcp__desk-plan__card_wait', dir: '/tmp/plan-card' } as never)
+  expect(called.flat()).toEqual([])
+  await $.tool.call({ tool: 'Read', file_path: '/repo/a.md' } as never)
+  expect(called.flat()).toContain('Read')
 })
 
 test('질문 카드: Remote Control 이 붙은 세션은 엔진 창에 맡긴다', KO, async ($, on) => {

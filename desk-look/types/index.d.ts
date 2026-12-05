@@ -231,9 +231,10 @@ export type AgentDetail = { id: string; prompt: string; items: AgentItem[] }
 export type FoldedPane = { id: string; title: string; isShown: boolean; offset: number }
 
 declare module 'claude-code' {
-  // desk-look 이 $.tool.register 로 거는 도구(preview.ts previewTool). 연결된 서버에서 뽑는 MCP 타입에는 없다.
+  // desk-look 이 $.tool.register 로 거는 도구(preview.ts previewTool, ask.tsx waitTool). 연결된 서버에서 뽑는 MCP 타입에는 없다.
   interface McpToolInputs {
     'mcp__desk-look__preview': { path: string }
+    'mcp__desk-look__card_wait': { dir: string }
   }
   interface PluginState {
     'desk-look': {

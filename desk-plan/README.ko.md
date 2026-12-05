@@ -39,7 +39,7 @@ Claude 가 계획 파일(`~/.claude/plans/`)과 함께 `ExitPlanMode` 를 부르
 
 ## 실행하고 읽는 것
 
-- `mktemp -d`, `mkfifo`, `cat`, `tee`: 임시 폴더의 이름 있는 파이프로 답을 기다리고(`cat` 이 읽고 카드 버튼이 `tee` 로 씀), 끝나면 파이프와 폴더를 명령 없이 `$.fs.remove` 로 지웁니다
+- `mktemp -d`, `mkfifo`, `cat`, `tee`: 임시 폴더의 이름 있는 파이프로 답을 기다리고(`cat` 이 읽고 카드 버튼이 `tee` 로 씀), 끝나면 파이프와 폴더를 명령 없이 `$.fs.remove` 로 지웁니다. 기다리는 곳은 desk-plan 이 스스로 등록한 도구 `card_wait` 의 안이고, `ExitPlanMode` 훅이 `$.tool.call` 로 부릅니다: Claude Code 는 기다림이 20분을 넘은 `classic.PreToolUse` 훅을 건너뛰지만, 플러그인 자신의 도구에는 그 한도가 없습니다
 - 카드가 기다리는 동안 작은 표식 파일 `$XDG_RUNTIME_DIR/desk-look/waiting/<세션 id>.json`(없으면 macOS 처럼 `$TMPDIR/…`)을 두고, 답하면 `$.fs.remove` 로 지웁니다. 이 컴퓨터의 다른 도구가 읽어 세션이 답을 기다리는 중임을 알 수 있습니다: `{ v, kind: "ask" | "plan", sessionId, fifo, since, pid?, pane?, socket? }`(`pid` 는 Claude Code 프로세스, `pane`·`socket` 은 herdr 의 `HERDR_PANE_ID`·`HERDR_SOCKET_PATH`). 강제로 끝난 세션은 표식을 못 지우므로, 읽는 쪽은 `pid` 프로세스가 살아 있고 `fifo` 가 남아 있을 때만 믿어야 합니다. 파일을 못 쓰면 표식 없이 카드만 뜹니다. `kind: "plan"` 이면 다른 도구가 `fifo` 에 JSON 하나를 한 번에 써서 카드에 답할 수 있습니다: `{"kind":"approve"}`, `{"kind":"revise","text":"…"}`(`text` 를 고칠 점으로 돌려보냄, 카드에 적은 것과 같음), `{"kind":"engine"}`(엔진 창을 엶), `{"kind":"dismiss"}`, `{"kind":"cancel"}`. 카드가 알아볼 수 없는 답은 취소하지 않고 엔진 창을 열어, 터미널에서 다시 답할 수 있습니다. 이 답 형식은 표식 `v: 1` 의 일부이고, 바꾸면 `v` 를 올립니다
 - Remote Control 이 붙었는지 보려고 세션 상태 파일(`~/.claude/sessions`)을, 그리고 desk-look 의 값(언어, 질문 카드가 떠 있는지, 마지막 입력이 온 곳)을 읽습니다
 - 네트워크로는 아무것도 보내지 않습니다
@@ -48,7 +48,8 @@ Claude 가 계획 파일(`~/.claude/plans/`)과 함께 `ExitPlanMode` 를 부르
 
 - `classic.PreToolUse` (`ExitPlanMode` 만): 카드를 띄우고 기다립니다. 승인하면 호출 입력을 그대로 `allow` 와 함께 돌려줘 Claude Code 가 도구를 돌리고 엔진 창처럼 plan 모드를 나갑니다. 고칠 점이나 `닫기` 는 Claude 가 읽을 사유와 함께 거절하고, `9` 는 `next(e)` 로 엔진 창에 넘깁니다
 - `ui.render` (`AbovePrompt`, `PromptHint`): 카드가 떠 있는 동안 카드와 힌트 키를 그리고, 나머지는 그대로 넘깁니다
-- `session.start`, `state.set` (desk-look 의 `lang`): desk-look 의 언어를 따릅니다
+- `tool.call` (desk-plan 의 `card_wait` 만): 떠 있는 계획 카드의 답을 기다리고, 카드가 없으면 호출을 거절합니다(카드가 쓰는 도구이지 Claude 가 쓰는 도구가 아닙니다)
+- `session.start`, `state.set` (desk-look 의 `lang`): `card_wait` 를 등록하고 desk-look 의 언어를 따릅니다
 
 ## 라이선스
 

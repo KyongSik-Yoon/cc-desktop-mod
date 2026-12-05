@@ -30,6 +30,27 @@ export function parseReply(raw: string): PlanReply | null {
   return kind === 'approve' || kind === 'engine' || kind === 'dismiss' || kind === 'cancel' ? { kind } : null
 }
 
+// 카드 답을 기다리는 내부 도구(왜 도구인지는 register.tsx 의 WAIT_ROUND_S 주석). 카드만 부르고, 모델이 부르면 거절한다.
+export const WAIT_TOOL = 'mcp__desk-plan__card_wait'
+export const WAIT_REFUSED = 'Internal to desk-plan: only the plan card calls this.'
+export function waitTool() {
+  return {
+    name: 'card_wait',
+    description: 'Internal to desk-plan: keeps the plan card open until the person answers it. Only the card calls it; a call from the model is refused.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: { dir: { type: 'string', description: 'The card it waits for.' } },
+      required: ['dir'],
+    },
+  }
+}
+
+// 내부 도구가 돌려준 것에서 파이프의 답을 꺼낸다. 도구를 못 불렀거나(등록이 거절됐다, 규칙이 뺐다) 거절됐으면 null.
+export function waitedReply(waited: unknown): string | null {
+  const result = typeof waited === 'object' && waited !== null ? (waited as { result?: unknown }).result : undefined
+  return typeof result === 'string' && result !== '' ? result : null
+}
+
 // 도구 입력(classic.PreToolUse 의 e 에서 tool·tool_use_id 를 뺀 것). 승인할 때 updatedInput 으로 그대로 돌려준다.
 export function planInput(e: Record<string, unknown>): Record<string, unknown> {
   const { tool: _tool, tool_use_id: _id, ...input } = e

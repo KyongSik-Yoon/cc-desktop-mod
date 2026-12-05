@@ -136,6 +136,29 @@ export function numberProblem(question: AskQuestion, text: string): string | nul
   return null
 }
 
+// 카드 답을 기다리는 내부 도구(왜 도구인지는 register.tsx 의 WAIT_ROUND_S 주석). 카드만 부르고, 모델이 부르면 거절한다.
+// desk-plan 의 계획 카드도 같은 도구를 제 이름으로 둔다: 둘 다 진행 띠·활동 기록에는 올리지 않는다.
+export const WAIT_TOOL = 'mcp__desk-look__card_wait'
+export const CARD_WAIT_TOOLS: ReadonlySet<string> = new Set([WAIT_TOOL, 'mcp__desk-plan__card_wait'])
+export const WAIT_REFUSED = 'Internal to desk-look: only the question card calls this.'
+export function waitTool() {
+  return {
+    name: 'card_wait',
+    description: 'Internal to desk-look: keeps the question card open until the person answers it. Only the card calls it; a call from the model is refused.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: { dir: { type: 'string', description: 'The card it waits for.' } },
+      required: ['dir'],
+    },
+  }
+}
+
+// 내부 도구가 돌려준 것에서 파이프의 답을 꺼낸다. 도구를 못 불렀거나(등록이 거절됐다, 규칙이 뺐다) 거절됐으면 null.
+export function waitedReply(waited: unknown): string | null {
+  const result = typeof waited === 'object' && waited !== null ? (waited as { result?: unknown }).result : undefined
+  return typeof result === 'string' && result !== '' ? result : null
+}
+
 // 파이프에서 읽은 글을 답으로. 카드의 버튼이 쓰고, 다른 도구도 표식 v1 을 보고 쓴다(README) — 모양을 바꾸면 표식의 v 를 올린다.
 // 알아볼 수 없으면(JSON 이 아니거나, 모르는 kind, 묻지 않은 질문이나 빠진 질문, 맞지 않는 숫자) null — 받는 쪽은 취소하지 않고
 // 엔진 창에 넘겨, 사용자가 터미널에서 다시 답할 수 있게 한다.
