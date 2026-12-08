@@ -1431,7 +1431,7 @@ test('진행 표시 글자', KO, () => {
 })
 
 import { computeTasks } from '../hooks/tasks'
-import { advisorCalls, wholeLines, callProcesses, childPids, clockOf, etimesOf, firstSentence, flowRows, ioBytes, isCallRoot, kindOf, laneCells, laneSegments, procView, sayStrip, statPid, statRow, statTicks, stepStrip, turnNarration, uptimeTicks } from '../hooks/activity'
+import { advisorCalls, wholeLines, callProcesses, childPids, clockOf, etimesOf, firstSentence, flowRows, foldNarration, ioBytes, isCallRoot, kindOf, laneCells, laneSegments, procView, sayStrip, statPid, statRow, statTicks, stepStrip, turnNarration, uptimeTicks } from '../hooks/activity'
 
 test('할 일 목록 다시 세우기와 보일 줄', KO, () => {
   const ok = (id: string, result: unknown) => ({ tool_use_id: id, text: 'ok', isError: false, result })
@@ -1542,6 +1542,15 @@ describe('진행 띠', () => {
     expect(turnNarration([prompt('돌려 줘'), result])).toBeNull()
     expect(firstSentence('## 결과\n본문')).toBe('결과')
     expect(firstSentence('v1.2 버전을 올려요')).toBe('v1.2 버전을 올려요')
+    // 표·코드 펜스·가로줄은 건너뛰고 첫 글 블록을, 없으면 '' (설명으로 세지 않는다)
+    const table = '| 이슈 | 상태 |\n|---|---|\n| #153 | 열림 |'
+    expect(firstSentence(table)).toBe('')
+    expect(firstSentence('```ts\nconst a = 1\n```\n\n상한을 잡았습니다. 다음은 중복입니다.')).toBe('상한을 잡았습니다.')
+    expect(firstSentence('---\n\n- [#153](https://example.com/153) 을 닫았어요.')).toBe('#153 을 닫았어요.')
+    expect(firstSentence('> 인용한 **말** 이에요')).toBe('인용한 말 이에요')
+    expect(turnNarration([prompt('표로'), said(table)])).toBeNull()
+    expect(turnNarration([prompt('돌려 줘'), said('먼저 볼게요.'), { ...said(table), toolUses: [{ tool_use_id: 't1', tool: 'Bash', input: {} }] }])).toEqual({ text: '먼저 볼게요.', count: 1, ids: ['t1'] })
+    expect(foldNarration(null, table, ['t2'])).toBeNull()
     expect(sayStrip('이제 돌릴게요.', 2, 80).map(part => part.text)).toEqual(['✓ 2', '◉ 이제 돌릴게요.'])
     expect(sayStrip('이제 .12 에서 돌릴게요. 아주 긴 설명이 이어집니다', 0, 20)[0]?.text.endsWith('…')).toBe(true)
   })

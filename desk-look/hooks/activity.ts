@@ -1,7 +1,7 @@
 import type { SessionMessage } from 'claude-code'
 
 import type { ActivityEvent, ActivityKind, ActivityLog, TaskItem } from '../types'
-import { cellWidth } from './markdown'
+import { cellWidth, parseBlocks, parseInline, plainText, type Block } from './markdown'
 
 // 입력창 위 진행 띠: 할 일 단계 한 줄과 지금 도는 일 한 줄. 모델에게 따로 신고를 받지 않고
 // 도구 호출·할 일 목록·도구가 띄운 프로세스만 본다. 여기는 계산만 두고 그리기와 $ 호출은 register.tsx 에.
@@ -151,7 +151,8 @@ export function turnNarration(messages: ReadonlyArray<SessionMessage>): Narratio
     if (message.role === 'user' && message.text.trim() !== '' && (message.toolResults ?? []).length === 0) start = index + 1
   })
   const turn = messages.slice(start)
-  const said = turn.filter(message => message.role === 'assistant' && message.text.trim() !== '')
+  // 글 블록 없는 메시지(표·코드·가로줄뿐)는 설명이 아니다: 띠에 표 머리줄이나 펜스 언어가 원문으로 나오지 않게.
+  const said = turn.filter(message => message.role === 'assistant' && firstSentence(message.text) !== '')
   const last = said[said.length - 1]
   if (!last) return null
   const ids = turn
@@ -164,17 +165,31 @@ export function turnNarration(messages: ReadonlyArray<SessionMessage>): Narratio
 // 턴 동안 기록에 붙는 assistant 메시지 하나를 이번 턴의 설명에 더한다(turnNarration 과 같은 규칙).
 // 글이 있으면 새 설명(그 메시지의 호출부터 다시 모은다), 없으면 지금 설명 뒤의 호출로 더한다.
 export function foldNarration(said: Narration | null, text: string, ids: ReadonlyArray<string>): Narration | null {
-  if (text.trim() !== '') return { text: firstSentence(text), count: (said?.count ?? 0) + 1, ids: [...ids] }
+  const sentence = firstSentence(text)
+  if (sentence !== '') return { text: sentence, count: (said?.count ?? 0) + 1, ids: [...ids] }
   return said === null ? null : { ...said, ids: [...said.ids, ...ids] }
 }
 
+// 첫 글 블록(문단·제목, 목록·인용 안까지)의 첫 줄을 꾸밈 없이, 그 첫 문장까지. 글 블록이 없으면 ''.
 export function firstSentence(text: string): string {
-  const line =
-    text
-      .split('\n')
-      .map(row => row.replace(/^\s*(?:#+|>|[-*+]|\d+\.)\s+/, '').replace(/\*\*|__|`/g, '').trim())
-      .find(row => row !== '') ?? ''
+  if (text.trim() === '') return ''
+  const line = firstLine(parseBlocks(text))
   return /^(.+?[.!?。])(?:\s|$)/.exec(line)?.[1] ?? line
+}
+
+function firstLine(blocks: ReadonlyArray<Block>): string {
+  for (const block of blocks) {
+    const line =
+      block.kind === 'paragraph' || block.kind === 'heading'
+        ? (block.text.split('\n').map(row => plainText(parseInline(row)).trim()).find(row => row !== '') ?? '')
+        : block.kind === 'list'
+          ? firstLine(block.items.flatMap(item => item.blocks))
+          : block.kind === 'quote'
+            ? firstLine(block.blocks)
+            : ''
+    if (line !== '') return line
+  }
+  return ''
 }
 
 // 설명 글 단계 칸: 앞선 설명은 "✓ N" 하나로, 지금 설명은 ◉ 로. 넘치면 지금 설명을 줄인다.
