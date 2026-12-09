@@ -103,6 +103,12 @@ export function parseMe(text: string): string | null {
 const people = (text: string) => [...text.matchAll(/([^,]+?) \(ID: (\w+)\)/g)].map(match => ({ name: match[1]!.trim(), id: match[2]! }))
 // "kevin <kevin@example.com>" → "kevin"
 const bare = (name: string) => name.replace(/\s*<[^>]*>\s*$/, '').trim()
+// 커넥터는 본문 줄마다 "> " 를 붙여 준다(빈 줄은 ">", Thread·Reactions·Files 줄도). 그대로 두면 글이 통째로 인용이 된다.
+// 줄이 모두 그럴 때만 한 겹 벗긴다: 붙이지 않던 예전 모양은 그대로 두고, 글 안의 진짜 인용("> > 글")은 한 겹 남는다.
+function unquote(body: string): string {
+  const lines = body.trim().split('\n')
+  return lines.every(line => line.startsWith('>') || line.trim() === '') ? lines.map(line => line.replace(/^> ?/, '')).join('\n') : body
+}
 
 // 검색 결과: "### Result N of M" 마다 Channel·Participants·From·Time·Message_ts·Permalink·Text 줄. DM·그룹 DM 만.
 // 스레드 답글은 Permalink 에 ?thread_ts=부모 가 붙는다(부모 글 자신이면 같은 ts 라 스레드로 치지 않는다).
@@ -122,7 +128,7 @@ export function parseSearch(text: string): SlackMessage[] {
       participants: people(/^Participants: (.*)$/m.exec(block)?.[1] ?? ''),
       from: { id: from[2]!, name: bare(from[1]!) },
       ts,
-      text: body.replace(/\n+---\s*$/, '').trim(),
+      text: unquote(body.replace(/\n+---\s*$/, '')).trim(),
       permalink,
       thread: thread === ts ? null : thread,
     })
@@ -139,13 +145,13 @@ export function parseHistory(text: string): SlackPost[] {
     const rest = parts[index + 3] ?? ''
     const ts = /^\s*Message TS: (\d+\.\d+)/.exec(rest)?.[1]
     if (!ts) continue
-    const body = rest.replace(/^\s*Message TS: [^\n]*\n?/, '')
+    const body = unquote(rest.replace(/^\s*Message TS: [^\n]*\n?/, ''))
     const thread = /^Thread: (\d+) repl(?:y|ies)\b[^\n]*$/m.exec(body)
     out.push({
       ts,
       from: { id: parts[index + 1]!, name: bare(parts[index]!) },
       at: parts[index + 2]!,
-      text: (thread ? body.replace(thread[0], '') : body).trim(),
+      text: (thread ? body.replace(`${thread[0]}\n`, '').replace(thread[0], '') : body).trim(),
       replies: thread ? Number(thread[1]) : 0,
     })
   }
@@ -159,7 +165,7 @@ export function parseThread(text: string): SlackPost[] {
     const from = /^From: (.+?) \((\w+)\)[ \t]*$/m.exec(block)
     const ts = /^Message TS: (\d+\.\d+)[ \t]*$/m.exec(block)
     if (!from || !ts) continue
-    const body = block.slice(ts.index + ts[0].length).replace(/^=== THREAD REPLIES[^\n]*$/m, '')
+    const body = unquote(block.slice(ts.index + ts[0].length).replace(/^=== THREAD REPLIES[^\n]*$/m, ''))
     out.push({ ts: ts[1]!, from: { id: from[2]!, name: bare(from[1]!) }, at: /^Time: (.*)$/m.exec(block)?.[1]?.trim() ?? '', text: body.trim(), replies: 0 })
   }
   return out
@@ -196,6 +202,8 @@ export function slackMarkdown(text: string, names: Readonly<Record<string, strin
 // 나머지는 줄마다 인라인(literal 이면 서식 없이 글자만).
 // 터미널 출력(• ─ 줄이 있는 글)을 복사하면 둘째 줄부터 같은 칸만큼 들여 있어 그만큼 걷는다(첫 줄은 빼고 센다,
 // Python 의 cleandoc). 펜스 없이 붙여 넣은 코드는 첫 줄만 덜 들여 있는 게 보통이라 그대로 둔다.
+const isQuote = (line: string) => /^\s*(?:>|&gt;)/.test(line)
+
 function slackLines(text: string, names: Readonly<Record<string, string>>, literal = false): string {
   const inline = (line: string) => (literal ? escapeMarkdown(line) : slackInline(line, names))
   const raw = text.split('\n')
@@ -206,6 +214,8 @@ function slackLines(text: string, names: Readonly<Record<string, string>>, liter
   const out: string[] = []
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index] ?? ''
+    // Slack 의 인용은 줄 단위다: 마크다운은 인용 바로 밑의 글 줄을 인용에 이어 붙이므로 빈 줄로 끊는다
+    if (isQuote(lines[index - 1] ?? '') && line.trim() !== '' && !isQuote(line)) out.push('')
     const table = boxTable(lines, index)
     if (table) {
       const row = (cells: string[]) => `| ${cells.map(cell => inline(cell).replace(/\|/g, '\\|')).join(' | ')} |`
@@ -327,14 +337,20 @@ function escapeMarkdown(text: string): string {
     .join('')
 }
 
-// 기록·스레드 본문 끝의 "Files: a.png (ID: F…, image/png, 51.1 KB)" 줄. 본문과 따로 그린다.
-export function slackFiles(text: string): { text: string; files: string[] } {
+// 기록·스레드 본문 끝의 "Files: a.png (ID: F…, image/png, 51.1 KB)" 줄과 "Reactions: +1 (2), eyes (1)" 줄. 본문과 따로 그린다.
+export function slackFiles(text: string): { text: string; files: string[]; reactions: string[] } {
   const files: string[] = []
-  const rest = text.replace(/^Files: (.*)$/gm, (_, list: string) => {
-    for (const file of list.matchAll(/(.+?) \(ID: \w+, [^,)]+, ([^)]+)\)(?:, |$)/g)) files.push(`${file[1]!.trim()} · ${file[2]!.trim()}`)
-    return ''
-  })
-  return { text: rest.trim(), files }
+  const reactions: string[] = []
+  const rest = text
+    .replace(/^Files: (.*)$/gm, (_, list: string) => {
+      for (const file of list.matchAll(/(.+?) \(ID: \w+, [^,)]+, ([^)]+)\)(?:, |$)/g)) files.push(`${file[1]!.trim()} · ${file[2]!.trim()}`)
+      return ''
+    })
+    .replace(/^Reactions: ((?:[^\s,()]+ \(\d+\)(?:, |$))+)$/gm, (_, list: string) => {
+      for (const reaction of list.matchAll(/([^\s,()]+) \((\d+)\)/g)) reactions.push(`:${reaction[1]}: ${reaction[2]}`)
+      return ''
+    })
+  return { text: rest.trim(), files, reactions }
 }
 
 // Slack ts("1792131860.241069") 비교. 소수까지 문자열로(배정밀도로 바꾸면 끝자리가 흐려진다).
@@ -390,7 +406,7 @@ export function readRoom(inbox: SlackInbox, channel: string, posts: readonly Sla
   if (!room) return inbox
   const last = posts[posts.length - 1]
   const isNewer = last !== undefined && tsCompare(last.ts, room.lastTs) >= 0
-  const next: SlackRoom = isNewer ? { ...room, unread: 0, lastTs: last.ts, lastFrom: last.from.id === me ? null : last.from.name, lastThread: thread, preview: snippet(last.text) } : { ...room, unread: 0 }
+  const next: SlackRoom = isNewer ? { ...room, unread: 0, lastTs: last.ts, lastFrom: last.from.id === me ? null : last.from.name, lastThread: thread, preview: snippet(slackFiles(last.text).text || last.text) } : { ...room, unread: 0 }
   return { ...inbox, rooms: { ...inbox.rooms, [channel]: next } }
 }
 

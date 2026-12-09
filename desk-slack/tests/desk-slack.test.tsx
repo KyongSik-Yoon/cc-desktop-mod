@@ -173,8 +173,39 @@ describe('Slack 패널', () => {
         '> 이 \\*필드\\*는 함께 보낸다',
       ].join('\n'),
     )
-    expect(slackFiles('{"pid":12029}\nFiles: a.jpg (ID: F01, image/jpeg, 1.0 KB)')).toEqual({ text: '{"pid":12029}', files: ['a.jpg · 1.0 KB'] })
-    expect(slackFiles('\nFiles: image.png (ID: F0C, image/png, 51.1 KB), b c.pdf (ID: F0D, application/pdf, 492.4 KB)')).toEqual({ text: '', files: ['image.png · 51.1 KB', 'b c.pdf · 492.4 KB'] })
+    expect(slackFiles('{"pid":12029}\nFiles: a.jpg (ID: F01, image/jpeg, 1.0 KB)')).toEqual({ text: '{"pid":12029}', files: ['a.jpg · 1.0 KB'], reactions: [] })
+    expect(slackFiles('\nFiles: image.png (ID: F0C, image/png, 51.1 KB), b c.pdf (ID: F0D, application/pdf, 492.4 KB)')).toEqual({ text: '', files: ['image.png · 51.1 KB', 'b c.pdf · 492.4 KB'], reactions: [] })
+    // 리액션 줄도 본문에서 뺀다. 그 모양이 아닌 글("Reactions: 좋아요")은 본문으로 남는다
+    expect(slackFiles('올릴게요\nReactions: +1 (2), man-gesturing-ok (1)')).toEqual({ text: '올릴게요', files: [], reactions: [':+1: 2', ':man-gesturing-ok: 1'] })
+    expect(slackFiles('Reactions: 좋아요').text).toBe('Reactions: 좋아요')
+  })
+
+  test('커넥터가 본문 줄마다 "> " 를 붙여 줘도 글은 인용이 되지 않는다(글 안의 진짜 인용만 남는다)', () => {
+    const history = [
+      'Channel: DM (D01)',
+      '',
+      '=== Message from me <me@example.com> (U0ME) at 2026-10-16 15:34:52 KST === ',
+      'Message TS: 1792132492.915909',
+      '> <https://example.com/a|example.com/a>',
+      '> Thread: 1 replies (latest: 2026-10-16 15:40:00 KST)',
+      '> Reactions: +1 (1)',
+      '',
+      '=== Message from kevin <kevin@example.com> (U0KV) at 2026-10-16 15:24:20 KST === ',
+      'Message TS: 1792131860.241069',
+      '> > 공개해도 될까?',
+      '> 첫 줄',
+      '>',
+      '> • 둘째 문단',
+    ].join('\n')
+    const posts = parseHistory(history)
+    expect(posts.map(post => post.text)).toEqual(['> 공개해도 될까?\n첫 줄\n\n• 둘째 문단', '<https://example.com/a|example.com/a>\nReactions: +1 (1)'])
+    expect(posts.map(post => post.replies)).toEqual([0, 1])
+    expect(parseBlocks(slackMarkdown(posts[0]!.text)).map(block => block.kind)).toEqual(['quote', 'paragraph', 'list'])
+    const thread = ['=== THREAD PARENT MESSAGE ===', 'From: kevin <kevin@example.com> (U0KV)', 'Time: 2026-10-16 15:24:20 KST', 'Message TS: 1792131860.241069', '> 부모 글', '> Reactions: +1 (1)', '', '=== THREAD REPLIES (1 total) ===', '', '--- Reply 1 of 1 ---', 'From: me <me@example.com> (U0ME)', 'Time: 2026-10-16 15:30:00 KST', 'Message TS: 1792132200.000001', '> 답글', ''].join('\n')
+    expect(parseThread(thread).map(post => post.text)).toEqual(['부모 글\nReactions: +1 (1)', '답글'])
+    expect(parseSearch(search({ ...KEVIN, ts: '1792131860.241069', text: '> 첫 줄\n>\n> 둘째 줄' }))[0]?.text).toBe('첫 줄\n\n둘째 줄')
+    // 붙이지 않던 모양에서 줄 하나만 > 로 시작하면 벗기지 않는다
+    expect(parseSearch(search({ ...KEVIN, ts: '1792131860.241069', text: '글\n> 인용' }))[0]?.text).toBe('글\n> 인용')
   })
 
   test('대화방: 처음 채우기는 알리지 않고, 그 뒤 새 메시지만 방에, 닫은 방은 새 메시지가 와야 다시', () => {

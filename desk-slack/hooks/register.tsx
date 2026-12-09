@@ -412,7 +412,7 @@ export const register: Register = (on, options) => {
                 const isNewDay = prev === undefined || dayKey(prev.ts) !== day
                 // 같은 사람이 5분 안에 이어 쓴 글은 이름 줄 없이 붙인다(Slack 처럼)
                 const isJoined = !isNewDay && prev?.from.id === post.from.id && Number(post.ts) - Number(prev.ts) < JOIN_S
-                const { text, files } = slackFiles(post.text)
+                const { text, files, reactions } = slackFiles(post.text)
                 return (
                   <Box key={`slack-post-${post.ts}`} flexDirection="column" marginTop={index === 0 || isJoined ? 0 : 1}>
                     {isNewDay && (
@@ -432,6 +432,7 @@ export const register: Register = (on, options) => {
                     {files.map(file => (
                       <Text color={COLORS.muted}>{`📎 ${file}`}</Text>
                     ))}
+                    {reactions.length > 0 && <Text color={COLORS.muted}>{reactions.join('  ')}</Text>}
                     {view.thread === null && post.replies > 0 && (
                       <Box>
                         <Button key={`slack-thread-${post.ts}`} plain label={T.slackReplies(post.replies)} onPress={() => void openSlackRoom($, server, view.channel, post.ts)} />
