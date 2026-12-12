@@ -6582,6 +6582,8 @@ export function activityPane(els: Elements['terminal'], input: PaneInput) {
   // 머리: 제목 줄, 빈 줄, 막대들, 축, 범례, 빈 줄. 몸통에 몇 줄이라도 남을 만큼 창이 크면 머리를 고정하고
   // 몸통만 엔진이 스크롤한다(Box overflowY="scroll", 2.1.337): 휠·스크롤 키·$.ui.scroll 이 몸통만 옮기고,
   // 넘치는 동안 엔진이 그 아래에 남은 줄 수를 단다. 그 Box 와 둘레에는 높이를 주지 않는다.
+  // 오른쪽 여백 한 칸을 두면 넘치는 동안 엔진이 마우스를 올렸을 때 그 칸에 스크롤바를 그린다(2.1.346).
+  // 몸통 줄은 모두 한 줄로 잘리므로(one·truncate-end) 한 칸 좁아져도 접히지 않는다.
   const pinned = input.bodyRows - (lanes.length + 5) >= ACTIVITY_MIN_ROOM
   return (
     <Box flexDirection="column" rowGap={1}>
@@ -6599,7 +6601,7 @@ export function activityPane(els: Elements['terminal'], input: PaneInput) {
         {legend}
       </Box>
       {body.length > 0 && (
-        <Box flexDirection="column" {...(pinned ? { overflowY: 'scroll' as const } : {})}>
+        <Box flexDirection="column" {...(pinned ? { overflowY: 'scroll' as const, paddingRight: 1 } : {})}>
           {body as never}
         </Box>
       )}

@@ -2191,6 +2191,8 @@ describe('진행 띠', () => {
     expect(body).toContain('명령 01')
     expect(body).toContain('명령 30')
     expect(body).not.toContain('메인')
+    // 몸통 Box 의 오른쪽 여백 한 칸: 넘치는 동안 엔진이 마우스를 올리면 그 칸에 스크롤바를 그린다(2.1.346 실화면).
+    expect(drawn).toContain('"overflowY":"scroll","paddingRight":1')
     expect(drawn).not.toContain('"height":15')
     await pane.unmount()
     // 몸통이 다섯 줄도 안 남는 창은 트리째 엔진이 스크롤한다.
