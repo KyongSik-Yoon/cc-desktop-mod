@@ -1,6 +1,6 @@
 # cc-desktop-mod: Claude desktop look for the Claude Code terminal
 
-**English** | [한국어](README.ko.md) · [Homepage](https://kyongsik-yoon.github.io/cc-desktop-mod/) · [Reference](docs/reference.md)
+**English** | [한국어](README.ko.md) | [日本語](README.ja.md) | [简体中文](README.zh-CN.md) · [Homepage](https://kyongsik-yoon.github.io/cc-desktop-mod/) · [Reference](docs/reference.md)
 
 [![Release](https://img.shields.io/github/v/release/KyongSik-Yoon/cc-desktop-mod?label=desk-look)](https://github.com/KyongSik-Yoon/cc-desktop-mod/releases/latest) [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 

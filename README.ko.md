@@ -1,6 +1,6 @@
 # cc-desktop-mod: Claude Code 터미널을 데스크톱 앱처럼
 
-[English](README.md) | **한국어** · [홈페이지](https://kyongsik-yoon.github.io/cc-desktop-mod/) · [레퍼런스](docs/reference.ko.md)
+[English](README.md) | **한국어** | [日本語](README.ja.md) | [简体中文](README.zh-CN.md) · [홈페이지](https://kyongsik-yoon.github.io/cc-desktop-mod/) · [레퍼런스](docs/reference.ko.md)
 
 [![Release](https://img.shields.io/github/v/release/KyongSik-Yoon/cc-desktop-mod?label=desk-look)](https://github.com/KyongSik-Yoon/cc-desktop-mod/releases/latest) [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 

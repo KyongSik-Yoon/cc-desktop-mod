@@ -19,13 +19,28 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=IBM+Plex+Sans+KR:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:ital,wght@0,400;0,600;0,700;1,400&display=swap">
 <script>
   // Before the first paint: pick the language (a saved choice, else the browser's) and note that scripts run.
-  (function () {
-    var root = document.documentElement, lang = ''
+  // The Japanese and Chinese fonts load only for a reader of that language: their stylesheets are large.
+  var siteLang = (function () {
+    var root = document.documentElement, langs = ['en', 'ko', 'ja', 'zh-CN'], lang = ''
+    var fonts = { ja: 'IBM+Plex+Sans+JP', 'zh-CN': 'Noto+Sans+SC' }
+    function set(l) {
+      root.dataset.lang = l
+      root.lang = l
+      if (!fonts[l]) return
+      var link = document.createElement('link')
+      link.rel = 'stylesheet'
+      link.href = 'https://fonts.googleapis.com/css2?family=' + fonts[l] + ':wght@400;500;600;700&display=swap'
+      document.head.appendChild(link)
+      delete fonts[l]
+    }
     try { lang = localStorage.getItem('desk-look-site-lang') || '' } catch (e) {}
-    if (lang !== 'en' && lang !== 'ko') lang = /^ko\b/i.test(navigator.language || '') ? 'ko' : 'en'
-    root.dataset.lang = lang
-    root.lang = lang
+    if (langs.indexOf(lang) < 0) {
+      var own = (navigator.language || '').slice(0, 2).toLowerCase()
+      lang = langs.filter(function (l) { return l.slice(0, 2) === own })[0] || 'en'
+    }
+    set(lang)
     root.classList.add('js')
+    return set
   })()
 </script>
 <style>
@@ -38,9 +53,10 @@
   --cmd-bg: #262624; --cmd-fg: #F5F4EF; --cmd-dim: #A29E94; --dot: rgba(30, 29, 26, .1);
   --shadow: 0 1px 0 rgba(30, 29, 26, .04), 0 34px 80px -44px rgba(60, 45, 30, .5);
 
-  --display: "Bricolage Grotesque", "IBM Plex Sans KR", system-ui, -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
-  --body: "IBM Plex Sans", "IBM Plex Sans KR", system-ui, -apple-system, "Segoe UI", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
-  --mono: "JetBrains Mono", "IBM Plex Sans KR", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --cjk: "IBM Plex Sans KR"; --cjk-sys: "Apple SD Gothic Neo", "Noto Sans KR";
+  --display: "Bricolage Grotesque", var(--cjk), system-ui, -apple-system, var(--cjk-sys), sans-serif;
+  --body: "IBM Plex Sans", var(--cjk), system-ui, -apple-system, "Segoe UI", var(--cjk-sys), sans-serif;
+  --mono: "JetBrains Mono", var(--cjk), ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --sysmono: ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", monospace;
   --gl: max(20px, env(safe-area-inset-left, 0px)); --gr: max(20px, env(safe-area-inset-right, 0px));
   --ease: cubic-bezier(.2, .7, .2, 1);
@@ -64,9 +80,15 @@
   color-scheme: dark;
 }
 
-/* Both languages sit side by side in the markup; the root picks one. */
-:root:not([data-lang="ko"]) body [lang="ko"] { display: none !important; }
-:root[data-lang="ko"] body [lang="en"] { display: none !important; }
+/* Han characters take the shapes of the reader's language, so each language brings its own font. */
+:root[data-lang="ja"] { --cjk: "IBM Plex Sans JP"; --cjk-sys: "Hiragino Sans", "Yu Gothic", "Noto Sans JP", "Noto Sans CJK JP"; }
+:root[data-lang="zh-CN"] { --cjk: "Noto Sans SC"; --cjk-sys: "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC"; }
+
+/* All languages sit side by side in the markup; the root picks one. */
+:root:not([data-lang="en"]) body [lang="en"],
+:root:not([data-lang="ko"]) body [lang="ko"],
+:root:not([data-lang="ja"]) body [lang="ja"],
+:root:not([data-lang="zh-CN"]) body [lang="zh-CN"] { display: none !important; }
 
 *, *::before, *::after { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
@@ -75,6 +97,8 @@ body {
   font: 400 1.0625rem/1.62 var(--body); -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; font-variant-emoji: text;
 }
 :root[data-lang="ko"] body { word-break: keep-all; overflow-wrap: anywhere; }
+:root:is([data-lang="ja"], [data-lang="zh-CN"]) body { line-break: strict; overflow-wrap: anywhere; }
+:root[data-lang="ja"] :is(h1, h2, h3) { word-break: auto-phrase; }
 img, video { max-width: 100%; display: block; }
 a { color: inherit; text-decoration-thickness: 1px; text-underline-offset: .2em; }
 a:hover { text-decoration-color: var(--clay); }
@@ -110,6 +134,7 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
 .head { display: grid; gap: 16px; margin: clamp(26px, 3vw, 40px) 0 clamp(28px, 3.4vw, 48px); max-width: 880px; }
 h2 { font: 700 clamp(1.9rem, 1.1rem + 2.9vw, 3.3rem)/1.08 var(--display); letter-spacing: -.028em; }
 :root[data-lang="ko"] h2 { line-height: 1.22; letter-spacing: -.035em; }
+:root:is([data-lang="ja"], [data-lang="zh-CN"]) h2 { line-height: 1.28; letter-spacing: -.01em; }
 .lead { color: var(--ink-2); font-size: clamp(1.05rem, 1rem + .3vw, 1.22rem); line-height: 1.58; max-width: 60ch; }
 
 /* ── Top bar ─────────────────────────────────────────── */
@@ -123,9 +148,11 @@ h2 { font: 700 clamp(1.9rem, 1.1rem + 2.9vw, 3.3rem)/1.08 var(--display); letter
 .nav a { text-decoration: none; color: var(--ink-2); }
 .nav a:hover { color: var(--ink); }
 .lang { display: inline-flex; border: 1px solid var(--rule); border-radius: 999px; padding: 2px; background: var(--sheet); }
-.lang button { font: 500 .78rem/1 var(--body); border: 0; background: none; color: var(--ink-3); padding: 6px 10px; border-radius: 999px; cursor: pointer; }
+.lang button { font: 500 .78rem/1 var(--body); border: 0; background: none; color: var(--ink-3); padding: 6px 10px; border-radius: 999px; cursor: pointer; white-space: nowrap; }
 .lang button[aria-pressed="true"] { background: var(--bubble); color: var(--ink); }
-@media (max-width: 720px) { .nav .nav-sec { display: none; } .brand span { display: none; } }
+@media (max-width: 900px) { .brand span { display: none; } }
+@media (max-width: 720px) { .nav .nav-sec { display: none; } }
+@media (max-width: 480px) { .nav { width: 100%; justify-content: space-between; gap: 10px; } }
 
 /* ── Hero ────────────────────────────────────────────── */
 .hero { position: relative; padding-block: clamp(18px, 2.6vw, 40px) 0; }
@@ -140,6 +167,9 @@ h2 { font: 700 clamp(1.9rem, 1.1rem + 2.9vw, 3.3rem)/1.08 var(--display); letter
    the second in the display face with desk-look's bubble. */
 h1 { margin-top: 18px; font: 800 clamp(2.3rem, 1rem + 4.6vw, 5.1rem)/1 var(--display); letter-spacing: -.04em; }
 :root[data-lang="ko"] h1 { line-height: 1.16; letter-spacing: -.05em; font-weight: 700; }
+:root:is([data-lang="ja"], [data-lang="zh-CN"]) h1 { line-height: 1.2; letter-spacing: -.02em; font-weight: 700; }
+/* The bubble never wraps, and デスクトップアプリ is nine full-width characters: it has to fit a phone. */
+:root[data-lang="ja"] h1 { font-size: min(clamp(2.3rem, 1rem + 4.6vw, 5.1rem), 9.2vw); }
 h1 .raw {
   display: block; font: 500 .4em/1.3 var(--mono); letter-spacing: -.01em; color: var(--ink-2); margin-bottom: .4em;
 }
@@ -148,6 +178,7 @@ h1 .bub {
   background: var(--bubble); border-radius: .32em; padding: 0 .16em; margin-inline: -.04em; white-space: nowrap;
   -webkit-box-decoration-break: clone; box-decoration-break: clone;
 }
+:root:is([data-lang="ja"], [data-lang="zh-CN"]) h1 .bub { margin-inline: .06em; }
 .hero-sub { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 22px 56px; margin-top: clamp(28px, 3.6vw, 52px); align-items: start; }
 .hero-sub > * { min-width: 0; }
 @media (max-width: 900px) { .hero-sub { grid-template-columns: minmax(0, 1fr); } }
@@ -438,16 +469,18 @@ figcaption { margin-top: 14px; font-size: .9rem; color: var(--ink-2); max-width:
     <a class="brand" href="#top">
       <svg viewBox="0 0 256 256" aria-hidden="true"><rect width="256" height="256" rx="56" fill="#262624"/><rect x="28" y="40" width="200" height="176" rx="18" fill="#F5F4EF"/><rect x="44" y="60" width="78" height="20" rx="10" fill="#DDDAD1"/><rect x="44" y="96" width="64" height="7" rx="3.5" fill="#A29E94"/><rect x="44" y="112" width="72" height="7" rx="3.5" fill="#A29E94"/><rect x="44" y="128" width="52" height="7" rx="3.5" fill="#A29E94"/><rect x="44" y="176" width="84" height="20" rx="10" fill="#E6E3DB"/><rect x="136" y="40" width="2" height="176" fill="#D3D0C7"/><rect x="148" y="62" width="66" height="16" rx="3" fill="#D6EDD3"/><rect x="148" y="62" width="4" height="16" fill="#3E9A4A"/><rect x="148" y="84" width="66" height="16" rx="3" fill="#D6EDD3"/><rect x="148" y="84" width="4" height="16" fill="#3E9A4A"/><rect x="148" y="106" width="66" height="16" rx="3" fill="#F5D5D2"/><rect x="148" y="106" width="4" height="16" fill="#C9473F"/><rect x="158" y="134" width="46" height="6" rx="3" fill="#B7B3A9"/><rect x="158" y="148" width="38" height="6" rx="3" fill="#B7B3A9"/><rect x="148" y="170" width="66" height="16" rx="3" fill="#D6EDD3"/><rect x="148" y="170" width="4" height="16" fill="#3E9A4A"/></svg>
       <b>desk-look</b>
-      <span lang="en">for Claude Code</span><span lang="ko">Claude Code 용</span>
+      <span lang="en">for Claude Code</span><span lang="ko">Claude Code 용</span><span lang="ja">Claude Code 用</span><span lang="zh-CN">适用于 Claude Code</span>
     </a>
     <nav class="nav" aria-label="Sections">
-      <a class="nav-sec" href="#transcript"><span lang="en">Transcript</span><span lang="ko">대화 기록</span></a>
-      <a class="nav-sec" href="#panes"><span lang="en">Panes</span><span lang="ko">패널</span></a>
-      <a class="nav-sec" href="#install"><span lang="en">Install</span><span lang="ko">설치</span></a>
+      <a class="nav-sec" href="#transcript"><span lang="en">Transcript</span><span lang="ko">대화 기록</span><span lang="ja">会話の記録</span><span lang="zh-CN">对话记录</span></a>
+      <a class="nav-sec" href="#panes"><span lang="en">Panes</span><span lang="ko">패널</span><span lang="ja">パネル</span><span lang="zh-CN">面板</span></a>
+      <a class="nav-sec" href="#install"><span lang="en">Install</span><span lang="ko">설치</span><span lang="ja">インストール</span><span lang="zh-CN">安装</span></a>
       <a href="https://github.com/KyongSik-Yoon/cc-desktop-mod">GitHub ↗</a>
       <span class="lang" role="group" aria-label="Language">
         <button type="button" data-set-lang="en" aria-pressed="true">EN</button>
         <button type="button" data-set-lang="ko" aria-pressed="false">한국어</button>
+        <button type="button" data-set-lang="ja" aria-pressed="false">日本語</button>
+        <button type="button" data-set-lang="zh-CN" aria-pressed="false">中文</button>
       </span>
     </nav>
   </div>
@@ -458,9 +491,11 @@ figcaption { margin-top: 14px; font-size: .9rem; color: var(--ink-2); max-width:
 <!-- ═══ Hero ═══ -->
 <section class="hero">
   <div class="wrap">
-    <p class="tagline"><span lang="en">A PLUGIN FOR CLAUDE CODE · MIT</span><span lang="ko">CLAUDE CODE 플러그인 · MIT</span></p>
+    <p class="tagline"><span lang="en">A PLUGIN FOR CLAUDE CODE · MIT</span><span lang="ko">CLAUDE CODE 플러그인 · MIT</span><span lang="ja">CLAUDE CODE プラグイン · MIT</span><span lang="zh-CN">CLAUDE CODE 插件 · MIT</span></p>
     <h1 lang="en"><span class="raw">keep the terminal.</span>Draw it like the <span class="bub">desktop app.</span></h1>
     <h1 lang="ko"><span class="raw">터미널은 그대로.</span>화면은 <span class="bub">데스크톱 앱</span>처럼.</h1>
+    <h1 lang="ja"><span class="raw">ターミナルはそのまま、</span>見た目は<span class="bub">デスクトップアプリ</span></h1>
+    <h1 lang="zh-CN"><span class="raw">终端还是那个终端。</span>画面就像<span class="bub">桌面应用</span>。</h1>
 
     <div class="stage" id="stage" data-step="1">
       <div class="win">
@@ -523,9 +558,9 @@ figcaption { margin-top: 14px; font-size: .9rem; color: var(--ink-2); max-width:
         </div>
       </div>
       <p class="cap" id="cap">
-        <span data-at="0"><b>1 Claude Code</b> <span lang="en">A turn as Claude Code draws it: a row and a result block for every call.</span><span lang="ko">Claude Code 가 그리는 한 턴입니다. 호출마다 한 줄과 결과 블록이 붙습니다.</span></span>
-        <span data-at="1"><b>2 desk-look</b> <span lang="en">The same turn, the same engine. Your prompt is a band in the accent tint, the four calls fold into one line, and the turn ends with a card of the files it edited, above a band with the repo, the branch and <code>+N −M</code>.</span><span lang="ko">같은 턴, 같은 엔진입니다. 프롬프트는 강조색을 옅게 얹은 띠가 되고, 호출 네 개는 한 줄로 접히고, 턴 끝에는 고친 파일 카드가, 그 아래 띠에는 저장소·브랜치·<code>+N −M</code> 이 놓입니다.</span></span>
-        <span data-at="2"><b>3 /desk-diff</b> <span lang="en">Click <code>+25 −4</code> on the band and the diff pane opens beside the conversation, without stopping the turn.</span><span lang="ko">띠의 <code>+25 −4</code> 를 누르면 턴을 멈추지 않고 대화 옆에 diff 패널이 열립니다.</span></span>
+        <span data-at="0"><b>1 Claude Code</b> <span lang="en">A turn as Claude Code draws it: a row and a result block for every call.</span><span lang="ko">Claude Code 가 그리는 한 턴입니다. 호출마다 한 줄과 결과 블록이 붙습니다.</span><span lang="ja">Claude Code が描く 1 ターンです。呼び出しごとに 1 行と結果ブロックが付きます。</span><span lang="zh-CN">这是 Claude Code 画出的一轮对话：每次调用占一行，外加一个结果块。</span></span>
+        <span data-at="1"><b>2 desk-look</b> <span lang="en">The same turn, the same engine. Your prompt is a band in the accent tint, the four calls fold into one line, and the turn ends with a card of the files it edited, above a band with the repo, the branch and <code>+N −M</code>.</span><span lang="ko">같은 턴, 같은 엔진입니다. 프롬프트는 강조색을 옅게 얹은 띠가 되고, 호출 네 개는 한 줄로 접히고, 턴 끝에는 고친 파일 카드가, 그 아래 띠에는 저장소·브랜치·<code>+N −M</code> 이 놓입니다.</span><span lang="ja">同じターン、同じエンジンです。プロンプトはアクセントカラーを薄く敷いた帯になり、4 つの呼び出しは 1 行に折りたたまれます。ターンの最後には編集したファイルのカードが付き、その下の帯にリポジトリ、ブランチ、<code>+N −M</code> が並びます。</span><span lang="zh-CN">同一轮对话，同一个引擎。你的提示词变成带浅色强调底色的横条，四次调用折叠成一行，结尾是本轮所改文件的卡片，下方的横条显示仓库、分支和 <code>+N −M</code>。</span></span>
+        <span data-at="2"><b>3 /desk-diff</b> <span lang="en">Click <code>+25 −4</code> on the band and the diff pane opens beside the conversation, without stopping the turn.</span><span lang="ko">띠의 <code>+25 −4</code> 를 누르면 턴을 멈추지 않고 대화 옆에 diff 패널이 열립니다.</span><span lang="ja">帯の <code>+25 −4</code> をクリックすると、ターンを止めずに会話の横で diff パネルが開きます。</span><span lang="zh-CN">点击横条上的 <code>+25 −4</code>，diff 面板就会在对话旁打开，不会中断当前这一轮。</span></span>
       </p>
     </div>
 
@@ -533,15 +568,19 @@ figcaption { margin-top: 14px; font-size: .9rem; color: var(--ink-2); max-width:
       <div>
         <p class="lead" lang="en">desk-look makes the Claude Code CLI look and work like the Code tab of the Claude desktop app. The engine stays as it is; only the way things are drawn on screen changes.</p>
         <p class="lead" lang="ko">desk-look 은 Claude Code CLI 를 Claude 데스크톱 앱 Code 탭처럼 보이고 동작하게 만듭니다. 엔진은 그대로 두고 화면에 그리는 방식만 바꿉니다.</p>
+        <p class="lead" lang="ja">desk-look は、Claude Code CLI の見た目と操作感を Claude デスクトップアプリの Code タブに近づけます。エンジンはそのままで、変わるのは画面の描き方だけです。</p>
+        <p class="lead" lang="zh-CN">desk-look 让 Claude Code CLI 的外观和操作都像 Claude 桌面应用的 Code 标签页。引擎保持不变，只改变屏幕上的绘制方式。</p>
       </div>
       <div class="cta">
         <small lang="en">Paste this at the Claude Code prompt</small>
         <small lang="ko">Claude Code 입력창에 붙여 넣으세요</small>
+        <small lang="ja">Claude Code の入力欄に貼り付けてください</small>
+        <small lang="zh-CN">粘贴到 Claude Code 的输入框</small>
         <div class="cmd"><span class="pr" aria-hidden="true">❯</span><code>/plugin install desk-look --marketplace KyongSik-Yoon/cc-desktop-mod</code><button class="copy" type="button" data-copy="/plugin install desk-look --marketplace KyongSik-Yoon/cc-desktop-mod">⧉ copy</button></div>
         <div class="cta-row">
-          <a href="https://github.com/KyongSik-Yoon/cc-desktop-mod"><span lang="en">Source on GitHub</span><span lang="ko">GitHub 에서 소스 보기</span></a>
+          <a href="https://github.com/KyongSik-Yoon/cc-desktop-mod"><span lang="en">Source on GitHub</span><span lang="ko">GitHub 에서 소스 보기</span><span lang="ja">GitHub でソースを見る</span><span lang="zh-CN">在 GitHub 查看源码</span></a>
           <span aria-hidden="true">·</span>
-          <a href="https://github.com/KyongSik-Yoon/cc-desktop-mod/releases"><span lang="en">Release notes</span><span lang="ko">릴리즈 노트</span></a>
+          <a href="https://github.com/KyongSik-Yoon/cc-desktop-mod/releases"><span lang="en">Release notes</span><span lang="ko">릴리즈 노트</span><span lang="ja">リリースノート</span><span lang="zh-CN">发行说明</span></a>
         </div>
       </div>
     </div>
@@ -549,24 +588,32 @@ figcaption { margin-top: 14px; font-size: .9rem; color: var(--ink-2); max-width:
 
     <dl class="facts rv">
       <div>
-        <dt><span lang="en">The engine stays as it is</span><span lang="ko">엔진은 그대로</span></dt>
+        <dt><span lang="en">The engine stays as it is</span><span lang="ko">엔진은 그대로</span><span lang="ja">エンジンはそのまま</span><span lang="zh-CN">引擎保持不变</span></dt>
         <dd lang="en">A function-hook plugin: only the drawing changes. The desktop app's own Code tab is left alone.</dd>
         <dd lang="ko">함수 훅 플러그인이라 화면 그리기만 바꿉니다. 데스크톱 앱의 Code 탭은 건드리지 않습니다.</dd>
+        <dd lang="ja">関数フック型のプラグインで、変わるのは描画だけです。デスクトップアプリ本体の Code タブには手を加えません。</dd>
+        <dd lang="zh-CN">这是函数钩子插件，只改变绘制方式，不会改动桌面应用自己的 Code 标签页。</dd>
       </div>
       <div>
-        <dt><span lang="en">No network of its own</span><span lang="ko">스스로는 네트워크를 쓰지 않음</span></dt>
+        <dt><span lang="en">No network of its own</span><span lang="ko">스스로는 네트워크를 쓰지 않음</span><span lang="ja">独自の通信はなし</span><span lang="zh-CN">自身不联网</span></dt>
         <dd lang="en">desk-look makes no network request of its own and calls no MCP server.</dd>
         <dd lang="ko">desk-look 은 스스로 네트워크 요청을 하지 않고 MCP 서버도 부르지 않습니다.</dd>
+        <dd lang="ja">desk-look 自体はネットワークに接続せず、MCP サーバーも呼び出しません。</dd>
+        <dd lang="zh-CN">desk-look 自身不发起任何网络请求，也不调用 MCP 服务器。</dd>
       </div>
       <div>
         <dt>GitHub · GitLab</dt>
         <dd lang="en">Pull requests through your own <code>gh</code>, merge requests through <code>glab</code>.</dd>
         <dd lang="ko">PR 은 내 <code>gh</code> 로, MR 은 <code>glab</code> 으로 읽습니다.</dd>
+        <dd lang="ja">プルリクエストは手元の <code>gh</code>、マージリクエストは <code>glab</code> で読み取ります。</dd>
+        <dd lang="zh-CN">拉取请求通过你自己的 <code>gh</code> 读取，合并请求通过 <code>glab</code> 读取。</dd>
       </div>
       <div>
-        <dt><span lang="en">Your language, your theme</span><span lang="ko">쓰던 언어, 쓰던 테마</span></dt>
+        <dt><span lang="en">Your language, your theme</span><span lang="ko">쓰던 언어, 쓰던 테마</span><span lang="ja">言語もテーマも設定どおり</span><span lang="zh-CN">跟随你的语言和主题</span></dt>
         <dd lang="en">English or Korean labels follow Claude Code's language setting; colors follow its light or dark theme.</dd>
         <dd lang="ko">표시는 Claude Code 언어 설정을 따라 영어·한국어로, 색은 밝은·어두운 테마를 따라갑니다.</dd>
+        <dd lang="ja">表示は Claude Code の言語設定に従い、韓国語なら韓国語、それ以外は英語になります。色はライト・ダークのテーマに合わせます。</dd>
+        <dd lang="zh-CN">界面文字跟随 Claude Code 的语言设置：设为韩语时显示韩语，其他语言显示英语。颜色跟随浅色或深色主题。</dd>
       </div>
     </dl>
   </div>
@@ -575,11 +622,13 @@ figcaption { margin-top: 14px; font-size: .9rem; color: var(--ink-2); max-width:
 <!-- ═══ Transcript ═══ -->
 <section class="sec" id="transcript">
   <div class="wrap">
-    <div class="band rv"><i class="blk"></i><b>01</b><span lang="en">the transcript</span><span lang="ko">대화 기록</span><span class="grow"></span><span class="dim" lang="en">Claude Code → desk-look</span><span class="dim" lang="ko">Claude Code → desk-look</span></div>
+    <div class="band rv"><i class="blk"></i><b>01</b><span lang="en">the transcript</span><span lang="ko">대화 기록</span><span lang="ja">会話の記録</span><span lang="zh-CN">对话记录</span><span class="grow"></span><span class="dim" lang="en">Claude Code → desk-look</span><span class="dim" lang="ko">Claude Code → desk-look</span><span class="dim" lang="ja">Claude Code → desk-look</span><span class="dim" lang="zh-CN">Claude Code → desk-look</span></div>
     <div class="head rv">
-      <h2><span lang="en">A transcript that reads like the desktop app</span><span lang="ko">데스크톱 앱처럼 읽히는 대화 기록</span></h2>
+      <h2><span lang="en">A transcript that reads like the desktop app</span><span lang="ko">데스크톱 앱처럼 읽히는 대화 기록</span><span lang="ja">デスクトップアプリのように読める会話の記録</span><span lang="zh-CN">读起来像桌面应用的对话记录</span></h2>
       <p class="lead" lang="en">Markdown in the desktop prose style, and a card where the terminal had a row. Each caption reads terminal default → desk-look.</p>
       <p class="lead" lang="ko">마크다운은 데스크톱 스타일로, 터미널이 한 줄로 적던 것은 카드로 그립니다. 설명마다 터미널 기본 → desk-look 순서입니다.</p>
+      <p class="lead" lang="ja">Markdown はデスクトップ版の文章スタイルで、ターミナルでは 1 行だったものはカードで描きます。説明はどれも「ターミナルの標準 → desk-look」の順です。</p>
+      <p class="lead" lang="zh-CN">Markdown 采用桌面版的排版风格，终端里原本的一行变成卡片。每段说明都按“终端默认 → desk-look”的顺序来写。</p>
     </div>
 
     <div class="tiles rv">
@@ -596,12 +645,14 @@ figcaption { margin-top: 14px; font-size: .9rem; color: var(--ink-2); max-width:
             <div class="dl add"><span class="n">32</span><span class="sg">+</span><span>        n = int(sys.argv[2])</span></div>
             <div>Edited README.md <span class="chip a">+8</span><span class="chip d">−0</span></div>
           </div>
-          <p class="dim hsp" style="font-size:.92em"><span lang="en">↑ click the line</span><span lang="ko">↑ 줄을 눌러 보세요</span></p>
+          <p class="dim hsp" style="font-size:.92em"><span lang="en">↑ click the line</span><span lang="ko">↑ 줄을 눌러 보세요</span><span lang="ja">↑ この行をクリック</span><span lang="zh-CN">↑ 点击这一行</span></p>
         </div>
         <div class="say">
-          <h3><span lang="en">Tool calls</span><span lang="ko">도구 호출</span></h3>
+          <h3><span lang="en">Tool calls</span><span lang="ko">도구 호출</span><span lang="ja">ツール呼び出し</span><span lang="zh-CN">工具调用</span></h3>
           <p lang="en"><span class="was">one row per call + a result block →</span>Consecutive calls fold into one line that expands on click. Expanded, edit diffs show right away with file line numbers. The ctrl+o transcript keeps the engine's full rows.</p>
           <p lang="ko"><span class="was">호출마다 한 줄 + 결과 블록 →</span>이어지는 호출은 눌러서 펴는 한 줄로 접힙니다. 펴면 고친 diff 가 파일 줄 번호와 함께 바로 보입니다. ctrl+o 화면은 엔진의 모든 줄을 그대로 둡니다.</p>
+          <p lang="ja"><span class="was">呼び出しごとに 1 行 + 結果ブロック →</span>続けて行われた呼び出しは 1 行に折りたたまれ、クリックで開きます。開くと、編集の diff がファイルの行番号付きですぐ見えます。ctrl+o の画面では、エンジンの行がすべてそのまま残ります。</p>
+          <p lang="zh-CN"><span class="was">每次调用一行 + 结果块 →</span>连续的调用折叠成一行，点击即可展开。展开后，编辑的 diff 会连同文件行号直接显示。ctrl+o 的记录界面仍保留引擎的全部内容。</p>
         </div>
       </article>
 
@@ -618,9 +669,11 @@ figcaption { margin-top: 14px; font-size: .9rem; color: var(--ink-2); max-width:
           <div class="k-alert hsp"><b>ⓘ Note</b><br>Data is stored in <code>todos.json</code> in the current working directory.</div>
         </div>
         <div class="say">
-          <h3><span lang="en">Tables and alerts</span><span lang="ko">표와 알림 상자</span></h3>
+          <h3><span lang="en">Tables and alerts</span><span lang="ko">표와 알림 상자</span><span lang="ja">表とアラート</span><span lang="zh-CN">表格与提示框</span></h3>
           <p lang="en"><span class="was">grid tables, blockquotes →</span>Full-width tables with a bold header and one rule under it (rows that wrap are split by a dotted line), and <code>&gt; [!NOTE]</code> as a box with a border colored by alert type.</p>
           <p lang="ko"><span class="was">격자 표, 인용문 →</span>굵은 머리와 그 밑줄 하나뿐인 폭을 채우는 표(접히는 행이 있으면 점선으로 가름), 그리고 <code>&gt; [!NOTE]</code> 는 알림 종류 색 테두리 상자가 됩니다.</p>
+          <p lang="ja"><span class="was">格子の表、引用文 →</span>太字の見出しとその下の罫線 1 本だけの、幅いっぱいの表になります（折り返す行があるときは点線で区切ります）。<code>&gt; [!NOTE]</code> は、種類ごとに枠の色が変わるボックスになります。</p>
+          <p lang="zh-CN"><span class="was">网格表格、引用块 →</span>表格占满整个宽度，表头加粗，下方只有一条线（有换行的行时用虚线分隔）。<code>&gt; [!NOTE]</code> 变成方框，边框颜色随提示类型而变。</p>
         </div>
       </article>
 
@@ -643,6 +696,8 @@ figcaption { margin-top: 14px; font-size: .9rem; color: var(--ink-2); max-width:
           <h3>mermaid</h3>
           <p lang="en"><span class="was">a code block →</span>Box diagrams with arrowheads that touch the boxes.</p>
           <p lang="ko"><span class="was">코드 블록 →</span>화살촉이 상자에 닿는 상자 그림.</p>
+          <p lang="ja"><span class="was">コードブロック →</span>矢じりが箱にぴったり届くボックス図。</p>
+          <p lang="zh-CN"><span class="was">代码块 →</span>箭头紧贴方框的流程图。</p>
         </div>
       </article>
 
@@ -657,9 +712,11 @@ figcaption { margin-top: 14px; font-size: .9rem; color: var(--ink-2); max-width:
           <p class="dim hsp"><span class="c-ed">✓</span> Run the test suite completed · 5s ›</p>
         </div>
         <div class="say">
-          <h3><span lang="en">Subagents</span><span lang="ko">서브에이전트</span></h3>
+          <h3><span lang="en">Subagents</span><span lang="ko">서브에이전트</span><span lang="ja">サブエージェント</span><span lang="zh-CN">子代理</span></h3>
           <p lang="en"><span class="was">one “Ran an agent” line →</span>A card per agent: type and description, tool count, tokens and time. Click it for the result; a background notice opens that task in <code>/desk-tasks</code>.</p>
           <p lang="ko"><span class="was">“Ran an agent” 한 줄 →</span>에이전트마다 카드: 종류와 설명, 도구 수, 토큰, 시간. 누르면 결과가 보이고, 백그라운드 알림을 누르면 그 작업이 <code>/desk-tasks</code> 에 열립니다.</p>
+          <p lang="ja"><span class="was">「Ran an agent」の 1 行 →</span>エージェントごとにカードが付き、種類と説明、ツール数、トークン、時間が並びます。クリックすると結果が見え、バックグラウンドの通知からはそのタスクが <code>/desk-tasks</code> で開きます。</p>
+          <p lang="zh-CN"><span class="was">一行“Ran an agent” →</span>每个代理一张卡片：类型与描述、工具调用次数、token 数和用时。点击查看结果；点击后台通知会在 <code>/desk-tasks</code> 中打开对应任务。</p>
         </div>
       </article>
 
@@ -676,9 +733,11 @@ figcaption { margin-top: 14px; font-size: .9rem; color: var(--ink-2); max-width:
           </div>
         </div>
         <div class="say">
-          <h3><span lang="en">Questions</span><span lang="ko">질문</span></h3>
+          <h3><span lang="en">Questions</span><span lang="ko">질문</span><span lang="ja">質問</span><span lang="zh-CN">提问</span></h3>
           <p lang="en"><span class="was">a list under the prompt →</span>A card right above the prompt. With an empty prompt, pick by number alone: <code>1</code>–<code>8</code> options, <code>0</code> submit, <code>9</code> the default dialog.</p>
           <p lang="ko"><span class="was">입력창 아래 목록 →</span>입력창 바로 위 카드. 입력창이 비어 있으면 번호만으로 고릅니다: <code>1</code>–<code>8</code> 선택지, <code>0</code> 제출, <code>9</code> 기본 창.</p>
+          <p lang="ja"><span class="was">入力欄の下のリスト →</span>入力欄のすぐ上に出るカードです。入力欄が空なら数字だけで選べます。<code>1</code>–<code>8</code> は選択肢、<code>0</code> は送信、<code>9</code> は標準のダイアログです。</p>
+          <p lang="zh-CN"><span class="was">输入框下方的列表 →</span>输入框正上方的卡片。输入框为空时，只按数字即可选择：<code>1</code>–<code>8</code> 为选项，<code>0</code> 为提交，<code>9</code> 为默认对话框。</p>
         </div>
       </article>
     </div>
@@ -688,11 +747,13 @@ figcaption { margin-top: 14px; font-size: .9rem; color: var(--ink-2); max-width:
 <!-- ═══ Around the prompt ═══ -->
 <section class="sec" id="prompt">
   <div class="wrap">
-    <div class="band rv"><i class="blk"></i><b>02</b><span lang="en">around the prompt</span><span lang="ko">입력창 둘레</span><span class="grow"></span><span class="dim" lang="en">click a chip</span><span class="dim" lang="ko">칩을 눌러 보세요</span></div>
+    <div class="band rv"><i class="blk"></i><b>02</b><span lang="en">around the prompt</span><span lang="ko">입력창 둘레</span><span lang="ja">入力欄のまわり</span><span lang="zh-CN">输入框周围</span><span class="grow"></span><span class="dim" lang="en">click a chip</span><span class="dim" lang="ko">칩을 눌러 보세요</span><span class="dim" lang="ja">チップをクリック</span><span class="dim" lang="zh-CN">点击小标签试试</span></div>
     <div class="head rv">
-      <h2><span lang="en">The session at a glance, right above the prompt</span><span lang="ko">입력창 바로 위에서 세션이 한눈에</span></h2>
+      <h2><span lang="en">The session at a glance, right above the prompt</span><span lang="ko">입력창 바로 위에서 세션이 한눈에</span><span lang="ja">入力欄のすぐ上で、セッションがひと目でわかる</span><span lang="zh-CN">就在输入框上方，会话状态一目了然</span></h2>
       <p class="lead" lang="en">A rounded gray band like the chin under the desktop prompt, chips beside it, and a progress band of the current step and what runs now. Each one is a button that opens its pane.</p>
       <p class="lead" lang="ko">데스크톱 입력창 아래턱 같은 둥근 회색 띠, 그 옆의 칩들, 그리고 지금 단계와 지금 도는 일을 보여 주는 진행 띠. 하나하나가 제 패널을 여는 버튼입니다.</p>
+      <p class="lead" lang="ja">デスクトップ版の入力欄の下にある帯のような、角の丸いグレーの帯。その横に並ぶチップ。そして、いまの段階と実行中の処理を示す進行状況の帯。どれもボタンで、対応するパネルが開きます。</p>
+      <p class="lead" lang="zh-CN">一条圆角灰色横条，就像桌面版输入框底部的那条；旁边是一排小标签；还有显示当前步骤和正在运行内容的进度栏。每一个都是按钮，点击即可打开对应面板。</p>
     </div>
 
     <div class="win rv">
@@ -722,14 +783,14 @@ figcaption { margin-top: 14px; font-size: .9rem; color: var(--ink-2); max-width:
     </div>
 
     <div class="explain" id="explain" aria-live="polite">
-      <div data-for="up" class="on"><span class="key"><span lang="en">Progress band, upper line</span><span lang="ko">진행 띠 윗줄</span></span><p><span lang="en">The current step: the task list, or on Claude 5 models the first sentence Claude wrote before its latest tool call. When the turn ends it stays 30 seconds with its last step marked done.</span><span lang="ko">지금 단계: 할 일 목록, Claude 5 모델에서는 Claude 가 마지막 도구 호출 앞에 쓴 글의 첫 문장. 턴이 끝나면 마지막 단계를 끝난 것으로 30초 남깁니다.</span></p></div>
-      <div data-for="low"><span class="key"><span lang="en">Progress band, lower line</span><span lang="ko">진행 띠 아랫줄</span></span><p><span lang="en">What runs now: the tool call and its time and, for a shell command, the program it started and its CPU (Linux). Click it for <code>/desk-activity</code>.</span><span lang="ko">지금 도는 일: 도구 호출과 그 시간, 셸 명령이면 띄운 프로그램과 CPU(리눅스). 누르면 <code>/desk-activity</code>.</span></p></div>
-      <div data-for="repo"><span class="key"><span lang="en">Chin band</span><span lang="ko">아래턱 띠</span></span><p><span lang="en">Repository and branch on a rounded gray band, like the chin under the desktop prompt.</span><span lang="ko">데스크톱 입력창 아래턱 같은 둥근 회색 띠에 저장소와 브랜치.</span></p></div>
-      <div data-for="diff"><span class="key">+48 −6</span><p><span lang="en">Changed lines. Click for the <code>/desk-diff</code> pane; <code>✎&#xFE0E; N</code> shows here while line comments wait for your next prompt.</span><span lang="ko">바뀐 줄 수. 누르면 <code>/desk-diff</code> 패널이 열리고, 다음 프롬프트에 같이 갈 줄 댓글이 있으면 여기 <code>✎&#xFE0E; N</code> 이 붙습니다.</span></p></div>
-      <div data-for="pr"><span class="key"><span lang="en">PR chip</span><span lang="ko">PR 칩</span></span><p><span lang="en">The current branch's pull request: checks passed, <code>✗</code> failing, <code>●</code> running, <code>◆</code> unresolved review threads. GitLab merge requests show as <code>!7</code>. Click for <code>/desk-pr</code>.</span><span lang="ko">지금 브랜치의 PR: 통과한 체크, <code>✗</code> 실패, <code>●</code> 진행 중, <code>◆</code> 안 풀린 리뷰 스레드. GitLab MR 은 <code>!7</code> 로 나옵니다. 누르면 <code>/desk-pr</code>.</span></p></div>
-      <div data-for="ctx"><span class="key"><span lang="en">Context chip</span><span lang="ko">컨텍스트 칩</span></span><p><span lang="en">Shows once context passes half, in a caution color from 75% and a warning color from 90%. Click for <code>/desk-context</code>.</span><span lang="ko">컨텍스트가 절반을 넘으면 나오고, 75% 부터 주의 색, 90% 부터 경고 색입니다. 누르면 <code>/desk-context</code>.</span></p></div>
-      <div data-for="tasks"><span class="key"><span lang="en">Tasks chip</span><span lang="ko">작업 칩</span></span><p><span lang="en">How many background tasks are running. Click for <code>/desk-tasks</code>.</span><span lang="ko">돌고 있는 백그라운드 작업 수. 누르면 <code>/desk-tasks</code>.</span></p></div>
-      <div data-for="slack"><span class="key"><span lang="en">Slack chip</span><span lang="ko">Slack 칩</span></span><p><span lang="en">Unread Slack messages, when the desk-slack plugin is installed.</span><span lang="ko">안 읽은 Slack 메시지 수. desk-slack 플러그인이 있을 때 나옵니다.</span></p></div>
+      <div data-for="up" class="on"><span class="key"><span lang="en">Progress band, upper line</span><span lang="ko">진행 띠 윗줄</span><span lang="ja">進行状況の帯（上の行）</span><span lang="zh-CN">进度栏上行</span></span><p><span lang="en">The current step: the task list, or on Claude 5 models the first sentence Claude wrote before its latest tool call. When the turn ends it stays 30 seconds with its last step marked done.</span><span lang="ko">지금 단계: 할 일 목록, Claude 5 모델에서는 Claude 가 마지막 도구 호출 앞에 쓴 글의 첫 문장. 턴이 끝나면 마지막 단계를 끝난 것으로 30초 남깁니다.</span><span lang="ja">いまの段階です。タスクリスト、Claude 5 モデルでは Claude が直近のツール呼び出しの前に書いた文章の最初の 1 文を表示します。ターンが終わると、最後の段階を完了にして 30 秒間残します。</span><span lang="zh-CN">当前步骤：显示任务列表；在 Claude 5 模型上，则显示 Claude 在最近一次工具调用前所写内容的第一句。一轮结束后，最后一步标记为完成，并保留 30 秒。</span></p></div>
+      <div data-for="low"><span class="key"><span lang="en">Progress band, lower line</span><span lang="ko">진행 띠 아랫줄</span><span lang="ja">進行状況の帯（下の行）</span><span lang="zh-CN">进度栏下行</span></span><p><span lang="en">What runs now: the tool call and its time and, for a shell command, the program it started and its CPU (Linux). Click it for <code>/desk-activity</code>.</span><span lang="ko">지금 도는 일: 도구 호출과 그 시간, 셸 명령이면 띄운 프로그램과 CPU(리눅스). 누르면 <code>/desk-activity</code>.</span><span lang="ja">いま実行中の処理です。ツール呼び出しとその時間、シェルコマンドなら起動したプログラムと CPU（Linux）も表示します。クリックすると <code>/desk-activity</code> が開きます。</span><span lang="zh-CN">正在运行的内容：工具调用及其用时；如果是 shell 命令，还会显示它启动的程序和 CPU 占用（Linux）。点击打开 <code>/desk-activity</code>。</span></p></div>
+      <div data-for="repo"><span class="key"><span lang="en">Chin band</span><span lang="ko">아래턱 띠</span><span lang="ja">グレーの帯</span><span lang="zh-CN">灰色横条</span></span><p><span lang="en">Repository and branch on a rounded gray band, like the chin under the desktop prompt.</span><span lang="ko">데스크톱 입력창 아래턱 같은 둥근 회색 띠에 저장소와 브랜치.</span><span lang="ja">デスクトップ版の入力欄の下にある帯のような、角の丸いグレーの帯にリポジトリとブランチを表示します。</span><span lang="zh-CN">圆角灰色横条上显示仓库和分支，就像桌面版输入框底部的那条。</span></p></div>
+      <div data-for="diff"><span class="key">+48 −6</span><p><span lang="en">Changed lines. Click for the <code>/desk-diff</code> pane; <code>✎&#xFE0E; N</code> shows here while line comments wait for your next prompt.</span><span lang="ko">바뀐 줄 수. 누르면 <code>/desk-diff</code> 패널이 열리고, 다음 프롬프트에 같이 갈 줄 댓글이 있으면 여기 <code>✎&#xFE0E; N</code> 이 붙습니다.</span><span lang="ja">変更した行数です。クリックすると <code>/desk-diff</code> パネルが開きます。次のプロンプトと一緒に送る行コメントがあるあいだは、ここに <code>✎&#xFE0E; N</code> が出ます。</span><span lang="zh-CN">改动的行数。点击打开 <code>/desk-diff</code> 面板；有行评论等待随下一条提示词发送时，这里会显示 <code>✎&#xFE0E; N</code>。</span></p></div>
+      <div data-for="pr"><span class="key"><span lang="en">PR chip</span><span lang="ko">PR 칩</span><span lang="ja">PR チップ</span><span lang="zh-CN">PR 标签</span></span><p><span lang="en">The current branch's pull request: checks passed, <code>✗</code> failing, <code>●</code> running, <code>◆</code> unresolved review threads. GitLab merge requests show as <code>!7</code>. Click for <code>/desk-pr</code>.</span><span lang="ko">지금 브랜치의 PR: 통과한 체크, <code>✗</code> 실패, <code>●</code> 진행 중, <code>◆</code> 안 풀린 리뷰 스레드. GitLab MR 은 <code>!7</code> 로 나옵니다. 누르면 <code>/desk-pr</code>.</span><span lang="ja">現在のブランチのプルリクエストです。成功したチェック数、<code>✗</code> 失敗、<code>●</code> 実行中、<code>◆</code> 未解決のレビュースレッドを表示します。GitLab のマージリクエストは <code>!7</code> の形で出ます。クリックすると <code>/desk-pr</code> が開きます。</span><span lang="zh-CN">当前分支的拉取请求：已通过的检查数，<code>✗</code> 失败，<code>●</code> 进行中，<code>◆</code> 未解决的评审讨论。GitLab 合并请求显示为 <code>!7</code>。点击打开 <code>/desk-pr</code>。</span></p></div>
+      <div data-for="ctx"><span class="key"><span lang="en">Context chip</span><span lang="ko">컨텍스트 칩</span><span lang="ja">コンテキストチップ</span><span lang="zh-CN">上下文标签</span></span><p><span lang="en">Shows once context passes half, in a caution color from 75% and a warning color from 90%. Click for <code>/desk-context</code>.</span><span lang="ko">컨텍스트가 절반을 넘으면 나오고, 75% 부터 주의 색, 90% 부터 경고 색입니다. 누르면 <code>/desk-context</code>.</span><span lang="ja">コンテキストが半分を超えると現れ、75% から注意の色、90% から警告の色になります。クリックすると <code>/desk-context</code> が開きます。</span><span lang="zh-CN">上下文用量过半后出现，达到 75% 变为注意色，达到 90% 变为警告色。点击打开 <code>/desk-context</code>。</span></p></div>
+      <div data-for="tasks"><span class="key"><span lang="en">Tasks chip</span><span lang="ko">작업 칩</span><span lang="ja">タスクチップ</span><span lang="zh-CN">任务标签</span></span><p><span lang="en">How many background tasks are running. Click for <code>/desk-tasks</code>.</span><span lang="ko">돌고 있는 백그라운드 작업 수. 누르면 <code>/desk-tasks</code>.</span><span lang="ja">実行中のバックグラウンドタスクの数です。クリックすると <code>/desk-tasks</code> が開きます。</span><span lang="zh-CN">正在运行的后台任务数。点击打开 <code>/desk-tasks</code>。</span></p></div>
+      <div data-for="slack"><span class="key"><span lang="en">Slack chip</span><span lang="ko">Slack 칩</span><span lang="ja">Slack チップ</span><span lang="zh-CN">Slack 标签</span></span><p><span lang="en">Unread Slack messages, when the desk-slack plugin is installed.</span><span lang="ko">안 읽은 Slack 메시지 수. desk-slack 플러그인이 있을 때 나옵니다.</span><span lang="ja">未読の Slack メッセージ数です。desk-slack プラグインを入れていると表示されます。</span><span lang="zh-CN">未读 Slack 消息数，安装了 desk-slack 插件时显示。</span></p></div>
     </div>
   </div>
 </section>
@@ -737,11 +798,13 @@ figcaption { margin-top: 14px; font-size: .9rem; color: var(--ink-2); max-width:
 <!-- ═══ Panes ═══ -->
 <section class="sec" id="panes">
   <div class="wrap">
-    <div class="band rv"><i class="blk"></i><b>03</b><span lang="en">side panes</span><span lang="ko">오른쪽 패널</span><span class="grow"></span><span class="dim">/desk-fold</span></div>
+    <div class="band rv"><i class="blk"></i><b>03</b><span lang="en">side panes</span><span lang="ko">오른쪽 패널</span><span lang="ja">サイドパネル</span><span lang="zh-CN">侧边面板</span><span class="grow"></span><span class="dim">/desk-fold</span></div>
     <div class="head rv">
-      <h2><span lang="en">Eight panes beside the conversation</span><span lang="ko">대화 옆 패널 여덟 개</span></h2>
+      <h2><span lang="en">Eight panes beside the conversation</span><span lang="ko">대화 옆 패널 여덟 개</span><span lang="ja">会話の横に並ぶ 8 つのパネル</span><span lang="zh-CN">对话旁的八个面板</span></h2>
       <p class="lead" lang="en">Each opens with a command or a click on its chip, at once, even while Claude is working: no queueing and no stopping the turn. <code>/desk-fold</code> folds them away and back.</p>
       <p class="lead" lang="ko">명령이나 칩을 눌러 엽니다. Claude 가 일하는 중에도 줄 서지 않고 턴을 멈추지 않고 바로 열립니다. <code>/desk-fold</code> 로 접었다 폅니다.</p>
+      <p class="lead" lang="ja">コマンドか、対応するチップのクリックで開きます。Claude の作業中でも、順番待ちもターンの中断もなく、すぐに開きます。<code>/desk-fold</code> で折りたたみ、もう一度で戻せます。</p>
+      <p class="lead" lang="zh-CN">用命令或点击对应的小标签即可打开。即使 Claude 正在工作也会立刻打开，不用排队，也不会中断当前这一轮。<code>/desk-fold</code> 可以收起面板，再次执行则恢复。</p>
     </div>
 
     <div class="rv">
@@ -758,44 +821,60 @@ figcaption { margin-top: 14px; font-size: .9rem; color: var(--ink-2); max-width:
 
     <div class="ptxt" id="ptxt">
       <div data-for="p-diff" id="d-diff">
-        <h3><span lang="en">Diffs</span><span lang="ko">diff</span></h3>
+        <h3><span lang="en">Diffs</span><span lang="ko">diff</span><span lang="ja">diff</span><span lang="zh-CN">Diff</span></h3>
         <p lang="en">Uncommitted changes, the whole branch, or per commit, drawn like the desktop diff panel: a header band per file, full-width green and red rows, changed words in a darker tint. Only the rows near the visible part are drawn, so a diff of thousands of lines scrolls as fast as a short one.</p>
         <p lang="ko">커밋 안 한 변경, 브랜치 전체, 커밋별 diff 를 데스크톱 diff 패널처럼 그립니다: 파일마다 머리 띠, 폭을 채우는 초록·빨강 줄, 바뀐 낱말은 더 진하게. 보이는 근처 줄만 그려서 수천 줄짜리 diff 도 짧은 것처럼 스크롤됩니다.</p>
+        <p lang="ja">コミット前の変更、ブランチ全体、コミット単位の diff を、デスクトップ版の diff パネルのように描きます。ファイルごとに見出しの帯が付き、緑と赤の行は幅いっぱいに、変わった単語はより濃い色になります。描くのは見えている範囲の近くだけなので、数千行の diff も短い diff と同じ速さでスクロールします。</p>
+        <p lang="zh-CN">未提交的改动、整个分支或单个提交，都画得像桌面版的 diff 面板：每个文件有标题条，绿色和红色的行占满宽度，改动的词颜色更深。只绘制可见区域附近的行，所以几千行的 diff 滚动起来和短的一样快。</p>
       </div>
       <div data-for="p-activity" id="d-activity" hidden>
-        <h3><span lang="en">What ran this turn</span><span lang="ko">이번 턴에 돈 일</span></h3>
+        <h3><span lang="en">What ran this turn</span><span lang="ko">이번 턴에 돈 일</span><span lang="ja">このターンで動いたもの</span><span lang="zh-CN">这一轮运行了什么</span></h3>
         <p lang="en">Time bars for the main conversation, each agent and the background shells, then the flow of Claude's notes and calls with the time since the turn began. Click the lower line of the progress band to open it.</p>
         <p lang="ko">메인 대화, 에이전트, 백그라운드 셸마다 시간 막대가 있고, 그 아래 Claude 의 설명 글과 호출이 턴 시작부터 잰 시간과 함께 흐릅니다. 진행 띠 아랫줄을 눌러 엽니다.</p>
+        <p lang="ja">メインの会話、各エージェント、バックグラウンドシェルの時間バーがあり、その下に Claude の説明と呼び出しが、ターン開始からの経過時間とともに流れます。進行状況の帯の下の行をクリックすると開きます。</p>
+        <p lang="zh-CN">主对话、每个代理和后台 shell 各有一条时间条，下面依次列出 Claude 的说明和调用，并标注距本轮开始的时间。点击进度栏下行即可打开。</p>
       </div>
       <div data-for="p-tasks" id="d-tasks" hidden>
-        <h3><span lang="en">Background tasks</span><span lang="ko">백그라운드 작업</span></h3>
+        <h3><span lang="en">Background tasks</span><span lang="ko">백그라운드 작업</span><span lang="ja">バックグラウンドタスク</span><span lang="zh-CN">后台任务</span></h3>
         <p lang="en">This session's agents, background shells and monitors, under Running and Done. Read an agent's transcript, open it in the main view so your next prompt goes to that agent, or stop a task with a second press.</p>
         <p lang="ko">이 세션의 에이전트·백그라운드 셸·모니터를 실행 중과 끝남으로 나눕니다. 에이전트 기록을 읽거나, 메인 화면에 열어 다음 프롬프트를 그 에이전트에게 보내거나, 두 번 눌러 멈출 수 있습니다.</p>
+        <p lang="ja">このセッションのエージェント、バックグラウンドシェル、モニターを「実行中」と「完了」に分けて表示します。エージェントの記録を読む、メイン画面で開いて次のプロンプトをそのエージェントに送る、2 回押してタスクを止める、といった操作ができます。</p>
+        <p lang="zh-CN">本会话的代理、后台 shell 和监视器，分为“运行中”和“已完成”。你可以阅读代理的记录，在主界面打开它并把下一条提示词发给它，或者按两次来停止任务。</p>
       </div>
       <div data-for="p-pr" id="d-pr" hidden>
-        <h3><span lang="en">Pull request</span><span lang="ko">PR</span></h3>
+        <h3><span lang="en">Pull request</span><span lang="ko">PR</span><span lang="ja">プルリクエスト</span><span lang="zh-CN">拉取请求</span></h3>
         <p lang="en">The current branch's PR through <code>gh</code>, or MR through <code>glab</code>: state, failing and running checks, unresolved review threads. <code>Hand to Claude</code> fills the prompt with a failing check or a thread. <code>Merge</code> takes a second press, and merges only at the head commit the pane showed.</p>
         <p lang="ko">지금 브랜치의 PR(<code>gh</code>) 이나 MR(<code>glab</code>): 상태, 실패·진행 중 체크, 안 풀린 리뷰 스레드. <code>Hand to Claude</code> 는 실패한 체크나 스레드를 입력창에 채웁니다. <code>Merge</code> 는 두 번 눌러야 하고, 패널이 보여 준 head 커밋에서만 머지합니다.</p>
+        <p lang="ja">現在のブランチの PR（<code>gh</code>）または MR（<code>glab</code>）について、状態、失敗・実行中のチェック、未解決のレビュースレッドを表示します。<code>Hand to Claude</code> は、失敗したチェックやスレッドを入力欄に入れます。<code>Merge</code> は 2 回押しが必要で、パネルに表示していた head コミットのままのときだけマージします。</p>
+        <p lang="zh-CN">当前分支的 PR（通过 <code>gh</code>）或 MR（通过 <code>glab</code>）：状态、失败和进行中的检查、未解决的评审讨论。<code>Hand to Claude</code> 会把失败的检查或讨论填入输入框。<code>Merge</code> 需要按两次，并且只在 head 提交与面板所示一致时才合并。</p>
       </div>
       <div data-for="p-preview" id="d-preview" hidden>
-        <h3><span lang="en">Markdown preview</span><span lang="ko">마크다운 미리보기</span></h3>
+        <h3><span lang="en">Markdown preview</span><span lang="ko">마크다운 미리보기</span><span lang="ja">Markdown プレビュー</span><span lang="zh-CN">Markdown 预览</span></h3>
         <p lang="en">A document Claude writes in a turn opens here by itself when the turn ends, drawn with the transcript's own renderer: bordered tables, mermaid diagrams, alert boxes, front matter as a small key/value box. Later writes and edits reload it. Press <code>c</code> for its numbered source lines and comment on them as in the diff pane.</p>
         <p lang="ko">Claude 가 한 턴에 쓴 문서는 턴이 끝나면 여기 저절로 열립니다. 대화와 같은 렌더러로 테두리 표, mermaid 그림, 알림 상자, front matter 키·값 상자를 그리고, 그 뒤 고친 내용도 따라갑니다. <code>c</code> 를 누르면 번호 붙은 원문 줄이 나오고, diff 패널처럼 줄에 댓글을 달 수 있습니다.</p>
+        <p lang="ja">Claude がターン中に書いた文書は、ターンが終わると自動でここに開きます。会話と同じレンダラーで、罫線付きの表、mermaid 図、アラートボックス、front matter のキーと値のボックスを描き、その後の変更にも追従します。<code>c</code> を押すと番号付きの原文行に切り替わり、diff パネルと同じように行コメントを付けられます。</p>
+        <p lang="zh-CN">Claude 在一轮中写的文档，会在这一轮结束时自动在这里打开，使用与对话相同的渲染器：带边框的表格、mermaid 图、提示框，以及显示为键值小方框的 front matter。之后的修改也会自动刷新。按 <code>c</code> 切换到带行号的源文本，像在 diff 面板中一样添加行评论。</p>
       </div>
       <div data-for="p-context" id="d-context" hidden>
-        <h3><span lang="en">Context and usage</span><span lang="ko">컨텍스트와 사용량</span></h3>
+        <h3><span lang="en">Context and usage</span><span lang="ko">컨텍스트와 사용량</span><span lang="ja">コンテキストと使用量</span><span lang="zh-CN">上下文与用量</span></h3>
         <p lang="en">Replaces the <code>/context</code> grid: a bar in the categories' own colors, what is loaded into the context, how full it was at the end of each turn with <code>▲</code> where it was compacted, cache, cost and the usage limits your account reports. A closed pane does nothing.</p>
         <p lang="ko"><code>/context</code> 격자를 대신합니다: 항목마다 제 색으로 칠한 막대, 컨텍스트에 실린 것, 턴이 끝날 때마다 찬 정도와 압축한 자리 <code>▲</code>, 캐시, 비용, 계정이 알려 주는 사용 한도. 닫힌 패널은 아무 일도 하지 않습니다.</p>
+        <p lang="ja"><code>/context</code> のグリッドの代わりになるパネルです。項目ごとの色で塗り分けたバー、コンテキストに載っているもの、ターンの終わりごとの使用率と圧縮した位置の <code>▲</code>、キャッシュ、コスト、アカウントが返す使用上限を表示します。閉じているパネルは何も処理しません。</p>
+        <p lang="zh-CN">取代 <code>/context</code> 的网格：按类别各自颜色绘制的用量条、上下文中加载的内容、每轮结束时的占用程度（<code>▲</code> 标出压缩的位置）、缓存、费用，以及账户返回的用量上限。面板关闭时不做任何工作。</p>
       </div>
       <div data-for="p-sessions" id="d-sessions" hidden>
-        <h3><span lang="en">Recent sessions</span><span lang="ko">최근 세션</span></h3>
+        <h3><span lang="en">Recent sessions</span><span lang="ko">최근 세션</span><span lang="ja">最近のセッション</span><span lang="zh-CN">最近的会话</span></h3>
         <p lang="en">Recent sessions grouped by project, with search. Pick one and this window switches to it, moving to its folder first when it lives elsewhere. Sessions open right now carry a chip: working, background, needs input, open elsewhere.</p>
         <p lang="ko">프로젝트별로 묶은 최근 세션과 검색. 하나를 고르면 지금 창이 그 세션으로 바뀌고, 다른 폴더라면 먼저 그 폴더로 옮겨 갑니다. 지금 열려 있는 세션에는 working, background, needs input, open elsewhere 칩이 붙습니다.</p>
+        <p lang="ja">プロジェクトごとにまとめた最近のセッションを、検索付きで表示します。選ぶとこのウィンドウがそのセッションに切り替わり、別のフォルダーにある場合は先にそこへ移動します。いま開いているセッションには working、background、needs input、open elsewhere のチップが付きます。</p>
+        <p lang="zh-CN">按项目分组的最近会话，支持搜索。选中一个，当前窗口就会切换过去；如果它在别的文件夹，会先切换到那个文件夹。正在打开的会话带有标签：working、background、needs input、open elsewhere。</p>
       </div>
       <div data-for="p-monitor" id="d-monitor" hidden>
-        <h3><span lang="en">CPU and memory per session</span><span lang="ko">세션마다 CPU·메모리</span></h3>
+        <h3><span lang="en">CPU and memory per session</span><span lang="ko">세션마다 CPU·메모리</span><span lang="ja">セッションごとの CPU とメモリ</span><span lang="zh-CN">每个会话的 CPU 与内存</span></h3>
         <p lang="en">Every Claude session running on this machine, this one first, with its state. CPU and memory cover the session and everything under it, on one shared scale over the last 4 minutes. It measures every 2 seconds, only while the pane is drawn. Linux only.</p>
         <p lang="ko">이 컴퓨터에 떠 있는 Claude 세션을 이 세션부터 상태와 함께 보여 줍니다. CPU·메모리는 세션과 그 아래 전부를 세고, 최근 4분을 한 눈금으로 그립니다. 패널이 그려지는 동안만 2초마다 잽니다. 리눅스 전용.</p>
+        <p lang="ja">このマシンで動いているすべての Claude セッションを、このセッションを先頭に、状態付きで表示します。CPU とメモリはセッションとその配下すべての合計で、直近 4 分間を共通の目盛りで描きます。計測は 2 秒ごとで、パネルが描かれているあいだだけです。Linux 専用。</p>
+        <p lang="zh-CN">本机上运行的所有 Claude 会话及其状态，当前会话排在最前。CPU 和内存涵盖会话及其下的所有进程，以统一刻度绘制最近 4 分钟。每 2 秒测量一次，且仅在面板显示时进行。仅限 Linux。</p>
       </div>
     </div>
 
@@ -858,14 +937,14 @@ figcaption { margin-top: 14px; font-size: .9rem; color: var(--ink-2); max-width:
 <!-- ═══ Line comments ═══ -->
 <section class="sec" id="comments">
   <div class="wrap">
-    <div class="band rv"><i class="blk"></i><b>04</b><span lang="en">line comments</span><span lang="ko">줄 댓글</span><span class="grow"></span><span class="dim">✎&#xFE0E; N</span></div>
+    <div class="band rv"><i class="blk"></i><b>04</b><span lang="en">line comments</span><span lang="ko">줄 댓글</span><span lang="ja">行コメント</span><span lang="zh-CN">行评论</span><span class="grow"></span><span class="dim">✎&#xFE0E; N</span></div>
     <div class="head rv">
-      <h2><span lang="en">Comment on a line. Claude reads it with your next prompt.</span><span lang="ko">줄에 댓글을 달면, 다음 프롬프트와 함께 Claude 가 읽습니다.</span></h2>
+      <h2><span lang="en">Comment on a line. Claude reads it with your next prompt.</span><span lang="ko">줄에 댓글을 달면, 다음 프롬프트와 함께 Claude 가 읽습니다.</span><span lang="ja">行にコメントすると、次のプロンプトと一緒に Claude が読みます。</span><span lang="zh-CN">在某一行写下评论，Claude 会随你的下一条提示词一起读到。</span></h2>
     </div>
     <ol class="steps row rv">
-      <li><div><span lang="en">Click a line number in <code>/desk-diff</code>, or in a document's source lines (<code>c</code> in <code>/desk-preview</code>).</span><span lang="ko"><code>/desk-diff</code>, 또는 문서의 원문 줄(<code>/desk-preview</code> 에서 <code>c</code>)에서 줄 번호를 누릅니다.</span></div></li>
-      <li><div><span lang="en">Click another line number in the same file for a range, type, and press Enter.</span><span lang="ko">같은 파일의 다른 줄 번호를 누르면 범위가 됩니다. 쓰고 Enter 를 누릅니다.</span></div></li>
-      <li><div><span lang="en">Kept comments wait as <code>✎&#xFE0E; N</code> on the chin band, then go with your next prompt: the file and lines, the lines themselves, and your comment.</span><span lang="ko">담은 댓글은 아래턱 띠에 <code>✎&#xFE0E; N</code> 으로 남았다가 다음 프롬프트와 함께 갑니다: 파일·줄, 그 줄들, 댓글.</span></div></li>
+      <li><div><span lang="en">Click a line number in <code>/desk-diff</code>, or in a document's source lines (<code>c</code> in <code>/desk-preview</code>).</span><span lang="ko"><code>/desk-diff</code>, 또는 문서의 원문 줄(<code>/desk-preview</code> 에서 <code>c</code>)에서 줄 번호를 누릅니다.</span><span lang="ja"><code>/desk-diff</code>、または文書の原文行（<code>/desk-preview</code> で <code>c</code>）で行番号をクリックします。</span><span lang="zh-CN">在 <code>/desk-diff</code> 中，或在文档的源文本行中（在 <code>/desk-preview</code> 里按 <code>c</code>），点击行号。</span></div></li>
+      <li><div><span lang="en">Click another line number in the same file for a range, type, and press Enter.</span><span lang="ko">같은 파일의 다른 줄 번호를 누르면 범위가 됩니다. 쓰고 Enter 를 누릅니다.</span><span lang="ja">同じファイルの別の行番号をクリックすると範囲になります。入力して Enter を押します。</span><span lang="zh-CN">再点击同一文件中的另一个行号即可选定范围，输入内容后按 Enter。</span></div></li>
+      <li><div><span lang="en">Kept comments wait as <code>✎&#xFE0E; N</code> on the chin band, then go with your next prompt: the file and lines, the lines themselves, and your comment.</span><span lang="ko">담은 댓글은 아래턱 띠에 <code>✎&#xFE0E; N</code> 으로 남았다가 다음 프롬프트와 함께 갑니다: 파일·줄, 그 줄들, 댓글.</span><span lang="ja">残したコメントはグレーの帯に <code>✎&#xFE0E; N</code> と表示され、次のプロンプトと一緒に送られます。送られるのは、ファイルと行番号、その行の内容、コメントです。</span><span lang="zh-CN">保留的评论会以 <code>✎&#xFE0E; N</code> 显示在灰色横条上，然后随下一条提示词一起发送：文件和行号、这些行的内容，以及你的评论。</span></div></li>
     </ol>
     <div class="shot peek rv" style="margin-top:clamp(24px,3vw,40px)"><img src="comments.png" width="1632" height="1332" loading="lazy" alt="Line comments in /desk-diff: a kept comment on lines 19–20, an open comment field on line 12, picked line numbers in blue"></div>
   </div>
@@ -874,14 +953,16 @@ figcaption { margin-top: 14px; font-size: .9rem; color: var(--ink-2); max-width:
 <!-- ═══ Demo ═══ -->
 <section class="sec" id="demo">
   <div class="wrap">
-    <div class="band rv"><i class="blk"></i><b>05</b><span lang="en">product tour</span><span lang="ko">전체 둘러보기</span><span class="grow"></span><span class="dim">0:32</span></div>
+    <div class="band rv"><i class="blk"></i><b>05</b><span lang="en">product tour</span><span lang="ko">전체 둘러보기</span><span lang="ja">機能ツアー</span><span lang="zh-CN">功能导览</span><span class="grow"></span><span class="dim">0:32</span></div>
     <div class="head rv">
-      <h2><span lang="en">The whole plugin in 32 seconds</span><span lang="ko">32초로 보는 전체 기능</span></h2>
+      <h2><span lang="en">The whole plugin in 32 seconds</span><span lang="ko">32초로 보는 전체 기능</span><span lang="ja">32 秒でわかる全機能</span><span lang="zh-CN">32 秒看完全部功能</span></h2>
     </div>
     <figure class="rv">
-      <div class="shot vid"><video id="demo-video" src="demo.mp4" poster="demo-poster.jpg" width="1280" height="720" autoplay muted loop playsinline preload="metadata" aria-label="desk-look product tour: before-and-after terminal upgrade, rich transcript with tables, Mermaid diagrams and alert boxes, live progress band and one-key question card, full-screen split panes with auto preview and diff line comments, all eight built-in panes, four sibling plugins, and one-line install"></video><button type="button" class="play" hidden><i></i><span class="sr" lang="en">Play the recording</span><span class="sr" lang="ko">영상 재생</span></button></div>
+      <div class="shot vid"><video id="demo-video" src="demo.mp4" poster="demo-poster.jpg" width="1280" height="720" autoplay muted loop playsinline preload="metadata" aria-label="desk-look product tour: before-and-after terminal upgrade, rich transcript with tables, Mermaid diagrams and alert boxes, live progress band and one-key question card, full-screen split panes with auto preview and diff line comments, all eight built-in panes, four sibling plugins, and one-line install"></video><button type="button" class="play" hidden><i></i><span class="sr" lang="en">Play the recording</span><span class="sr" lang="ko">영상 재생</span><span class="sr" lang="ja">動画を再生</span><span class="sr" lang="zh-CN">播放视频</span></button></div>
       <figcaption lang="en">Before-and-after terminal upgrade, rich Markdown transcript, live progress band and one-key question cards, a real full-screen split-pane workflow with auto preview and line comments, all eight built-in panes, four sibling plugins, and one-line installation.</figcaption>
       <figcaption lang="ko">기본 터미널과 비교한 Before/After, 리치 마크다운 대화 기록, 진행 띠·상태 칩과 한 키 질문 카드, 자동 미리보기·줄 댓글이 동작하는 실제 분할 화면 워크플로, 8개 내장 패널, 4개 형제 플러그인, 한 줄 설치까지 한눈에 볼 수 있습니다.</figcaption>
+      <figcaption lang="ja">標準のターミナルとの比較、表や図を描く会話の記録、進行状況の帯とキー 1 つで答える質問カード、自動プレビューと行コメントが動く実際の分割画面、8 つの内蔵パネル、4 つの関連プラグイン、1 行でのインストールまでを紹介します。</figcaption>
+      <figcaption lang="zh-CN">与默认终端的前后对比、丰富的 Markdown 对话记录、实时进度栏和一键作答的提问卡片、带自动预览和行评论的真实全屏分栏操作、全部八个内置面板、四个配套插件，以及一行命令安装。</figcaption>
     </figure>
   </div>
 </section>
@@ -889,35 +970,45 @@ figcaption { margin-top: 14px; font-size: .9rem; color: var(--ink-2); max-width:
 <!-- ═══ Family ═══ -->
 <section class="sec" id="more">
   <div class="wrap">
-    <div class="band rv"><i class="blk"></i><b>06</b><span lang="en">the same marketplace</span><span lang="ko">같은 마켓</span><span class="grow"></span><span class="dim">cc-desktop-mod</span></div>
+    <div class="band rv"><i class="blk"></i><b>06</b><span lang="en">the same marketplace</span><span lang="ko">같은 마켓</span><span lang="ja">同じマーケットプレイス</span><span lang="zh-CN">同一个插件市场</span><span class="grow"></span><span class="dim">cc-desktop-mod</span></div>
     <div class="head rv">
-      <h2><span lang="en">Four more plugins. Install only the ones you use.</span><span lang="ko">플러그인 넷 더. 쓰는 것만 설치하세요.</span></h2>
+      <h2><span lang="en">Four more plugins. Install only the ones you use.</span><span lang="ko">플러그인 넷 더. 쓰는 것만 설치하세요.</span><span lang="ja">ほかにも 4 つのプラグイン。使うものだけどうぞ。</span><span lang="zh-CN">另有四个插件，只装你用得上的。</span></h2>
       <p class="lead" lang="en">They follow desk-look's language and come out at its version, and <code>/desk-update</code> updates them together.</p>
       <p class="lead" lang="ko">desk-look 의 언어를 따르고 같은 버전으로 나오며, <code>/desk-update</code> 가 함께 올립니다.</p>
+      <p class="lead" lang="ja">desk-look の言語設定に従い、同じバージョンでリリースされます。<code>/desk-update</code> でまとめて更新できます。</p>
+      <p class="lead" lang="zh-CN">它们跟随 desk-look 的语言，并以相同版本号发布，<code>/desk-update</code> 会一并更新。</p>
     </div>
     <ul class="fam rv">
       <li>
-        <h3><a href="https://github.com/KyongSik-Yoon/cc-desktop-mod/tree/main/desk-asana">desk-asana</a> <small lang="en">works alone too</small><small lang="ko">혼자서도 동작</small></h3>
+        <h3><a href="https://github.com/KyongSik-Yoon/cc-desktop-mod/tree/main/desk-asana">desk-asana</a> <small lang="en">works alone too</small><small lang="ko">혼자서도 동작</small><small lang="ja">単体でも動作</small><small lang="zh-CN">可单独使用</small></h3>
         <p lang="en">Your Asana tasks in a pane beside the conversation: a search across the workspace and your projects' tasks by section, with details, comments, assignee and status.</p>
         <p lang="ko">내 Asana 태스크를 대화 옆 패널로: 작업공간 검색과 프로젝트의 섹션별 태스크, 상세·댓글·담당자·상태.</p>
+        <p lang="ja">自分の Asana タスクを会話の横のパネルに表示します。ワークスペース全体の検索、プロジェクトのセクション別タスク、詳細、コメント、担当者、ステータスに対応します。</p>
+        <p lang="zh-CN">在对话旁的面板中查看你的 Asana 任务：搜索整个工作区，按分区浏览项目任务，并查看详情、评论、负责人和状态。</p>
         <div class="cmd"><code>/plugin install desk-asana@cc-desktop-mod</code><button class="copy" type="button" data-copy="/plugin install desk-asana@cc-desktop-mod">⧉ copy</button></div>
       </li>
       <li>
-        <h3><a href="https://github.com/KyongSik-Yoon/cc-desktop-mod/tree/main/desk-slack">desk-slack</a> <small lang="en">works alone too</small><small lang="ko">혼자서도 동작</small></h3>
+        <h3><a href="https://github.com/KyongSik-Yoon/cc-desktop-mod/tree/main/desk-slack">desk-slack</a> <small lang="en">works alone too</small><small lang="ko">혼자서도 동작</small><small lang="ja">単体でも動作</small><small lang="zh-CN">可单独使用</small></h3>
         <p lang="en">The Slack DMs and group DMs sent to you as conversations, replying, and a notification when a new one arrives. With desk-look, the unread count shows as the <code>✉&#xFE0E; N</code> chip.</p>
         <p lang="ko">나에게 온 Slack DM·그룹 DM 을 대화로 보고 답장하고, 새 메시지가 오면 알려 줍니다. desk-look 이 있으면 안 읽은 수가 <code>✉&#xFE0E; N</code> 칩으로 나옵니다.</p>
+        <p lang="ja">自分宛ての Slack DM とグループ DM を会話形式で表示し、返信もできます。新着があれば通知します。desk-look があれば、未読数が <code>✉&#xFE0E; N</code> チップで出ます。</p>
+        <p lang="zh-CN">以对话形式显示发给你的 Slack 私信和群组私信，可以回复，有新消息时会通知你。配合 desk-look，未读数会显示为 <code>✉&#xFE0E; N</code> 标签。</p>
         <div class="cmd"><code>/plugin install desk-slack@cc-desktop-mod</code><button class="copy" type="button" data-copy="/plugin install desk-slack@cc-desktop-mod">⧉ copy</button></div>
       </li>
       <li>
-        <h3><a href="https://github.com/KyongSik-Yoon/cc-desktop-mod/tree/main/desk-plan">desk-plan</a> <small lang="en">needs desk-look</small><small lang="ko">desk-look 필요</small></h3>
+        <h3><a href="https://github.com/KyongSik-Yoon/cc-desktop-mod/tree/main/desk-plan">desk-plan</a> <small lang="en">needs desk-look</small><small lang="ko">desk-look 필요</small><small lang="ja">desk-look が必要</small><small lang="zh-CN">需要 desk-look</small></h3>
         <p lang="en">Asks for plan approval in a card above the prompt instead of the engine's full-screen dialog, with the plan open in the preview pane so you can read it while you decide. Comment on lines of the plan there, and <code>3</code> on the card sends them back as the changes you want.</p>
         <p lang="ko">계획 승인을 화면을 덮는 엔진 창 대신 입력창 위 카드로 묻습니다. 계획은 미리보기 패널에 열려, 읽으면서 고를 수 있습니다. 거기서 계획 줄에 댓글을 달고 카드의 <code>3</code> 을 누르면 고칠 점으로 돌려보냅니다.</p>
+        <p lang="ja">プランの承認を、画面を覆うエンジンのダイアログではなく、入力欄の上のカードで尋ねます。プランはプレビューパネルに開くので、読みながら決められます。そこでプランの行にコメントを付け、カードの <code>3</code> を押すと、修正してほしい点として送り返します。</p>
+        <p lang="zh-CN">用输入框上方的卡片来询问是否批准计划，取代引擎的全屏对话框。计划会在预览面板中打开，可以边读边决定。在那里给计划的某些行写评论，再按卡片上的 <code>3</code>，就会作为修改意见发回。</p>
         <div class="cmd"><code>/plugin install desk-plan@cc-desktop-mod</code><button class="copy" type="button" data-copy="/plugin install desk-plan@cc-desktop-mod">⧉ copy</button></div>
       </li>
       <li>
-        <h3><a href="https://github.com/KyongSik-Yoon/cc-desktop-mod/tree/main/desk-review">desk-review</a> <small lang="en">needs desk-look</small><small lang="ko">desk-look 필요</small></h3>
+        <h3><a href="https://github.com/KyongSik-Yoon/cc-desktop-mod/tree/main/desk-review">desk-review</a> <small lang="en">needs desk-look</small><small lang="ko">desk-look 필요</small><small lang="ja">desk-look が必要</small><small lang="zh-CN">需要 desk-look</small></h3>
         <p lang="en">Runs <code>/simplify</code> and then <code>/code-review medium</code> on the result, and opens the report in a side pane. Press an item to open its file in the diff pane.</p>
         <p lang="ko"><code>/simplify</code> 다음 그 결과에 <code>/code-review medium</code> 을 돌리고, 결과를 옆 패널에 엽니다. 항목을 누르면 그 파일이 diff 패널에 열립니다.</p>
+        <p lang="ja"><code>/simplify</code> を実行し、その結果に <code>/code-review medium</code> をかけて、レポートをサイドパネルに開きます。項目を押すと、そのファイルが diff パネルで開きます。</p>
+        <p lang="zh-CN">先运行 <code>/simplify</code>，再对其结果运行 <code>/code-review medium</code>，并在侧边面板中打开报告。点击某一项，即可在 diff 面板中打开对应文件。</p>
         <div class="cmd"><code>/plugin install desk-review@cc-desktop-mod</code><button class="copy" type="button" data-copy="/plugin install desk-review@cc-desktop-mod">⧉ copy</button></div>
       </li>
     </ul>
@@ -927,26 +1018,32 @@ figcaption { margin-top: 14px; font-size: .9rem; color: var(--ink-2); max-width:
 <!-- ═══ Install ═══ -->
 <section class="install" id="install">
   <div class="wrap">
-    <div class="band rv" style="background:var(--ground)"><i class="blk"></i><b>07</b><span lang="en">install</span><span lang="ko">설치</span><span class="grow"></span><span class="dim">/desk-update</span></div>
+    <div class="band rv" style="background:var(--ground)"><i class="blk"></i><b>07</b><span lang="en">install</span><span lang="ko">설치</span><span lang="ja">インストール</span><span lang="zh-CN">安装</span><span class="grow"></span><span class="dim">/desk-update</span></div>
     <div class="head rv" style="margin-top:clamp(26px,3vw,40px)">
-      <h2><span lang="en">One line at the prompt</span><span lang="ko">입력창에 한 줄</span></h2>
+      <h2><span lang="en">One line at the prompt</span><span lang="ko">입력창에 한 줄</span><span lang="ja">入力欄に 1 行</span><span lang="zh-CN">输入框里敲一行</span></h2>
     </div>
     <div class="igrid rv">
       <ol class="steps">
         <li><div>
-          <span lang="en">At the prompt of a Claude Code terminal session:</span><span lang="ko">Claude Code 터미널 세션의 입력창에서:</span>
+          <span lang="en">At the prompt of a Claude Code terminal session:</span><span lang="ko">Claude Code 터미널 세션의 입력창에서:</span><span lang="ja">Claude Code のターミナルセッションの入力欄で：</span><span lang="zh-CN">在 Claude Code 终端会话的输入框中：</span>
           <div class="cmd"><span class="pr" aria-hidden="true">❯</span><code>/plugin install desk-look --marketplace KyongSik-Yoon/cc-desktop-mod</code><button class="copy" type="button" data-copy="/plugin install desk-look --marketplace KyongSik-Yoon/cc-desktop-mod">⧉ copy</button></div>
         </div></li>
-        <li><div><span lang="en">Answer <kbd>y</kbd> when asked to add the marketplace, and pick the user scope.</span><span lang="ko">마켓을 추가할지 물으면 <kbd>y</kbd>, 범위는 user 를 고릅니다.</span></div></li>
-        <li><div><span lang="en">Later, update with <code>/desk-update</code>. It updates desk-asana, desk-slack, desk-plan and desk-review too when they are installed, and runs <code>/reload-plugins</code> for you when a new version came in.</span><span lang="ko">업데이트는 <code>/desk-update</code>. 설치한 desk-asana·desk-slack·desk-plan·desk-review 도 함께 올리고, 새 버전을 받았으면 <code>/reload-plugins</code> 까지 대신 실행합니다.</span></div></li>
+        <li><div><span lang="en">Answer <kbd>y</kbd> when asked to add the marketplace, and pick the user scope.</span><span lang="ko">마켓을 추가할지 물으면 <kbd>y</kbd>, 범위는 user 를 고릅니다.</span><span lang="ja">マーケットプレイスを追加するか聞かれたら <kbd>y</kbd> と答え、スコープは user を選びます。</span><span lang="zh-CN">询问是否添加插件市场时回答 <kbd>y</kbd>，作用范围选择 user。</span></div></li>
+        <li><div><span lang="en">Later, update with <code>/desk-update</code>. It updates desk-asana, desk-slack, desk-plan and desk-review too when they are installed, and runs <code>/reload-plugins</code> for you when a new version came in.</span><span lang="ko">업데이트는 <code>/desk-update</code>. 설치한 desk-asana·desk-slack·desk-plan·desk-review 도 함께 올리고, 새 버전을 받았으면 <code>/reload-plugins</code> 까지 대신 실행합니다.</span><span lang="ja">更新は <code>/desk-update</code> で。インストール済みの desk-asana、desk-slack、desk-plan、desk-review も一緒に更新し、新しいバージョンが入ったときは <code>/reload-plugins</code> まで実行します。</span><span lang="zh-CN">以后用 <code>/desk-update</code> 更新。已安装的 desk-asana、desk-slack、desk-plan 和 desk-review 也会一并更新；有新版本时，还会替你执行 <code>/reload-plugins</code>。</span></div></li>
       </ol>
       <div class="after">
         <p lang="en">desk-look follows the latest Claude Code release and is tested only there; keep Claude Code up to date. Each version names the oldest Claude Code it runs on; an older Claude Code doesn't install it, and <code>/desk-update</code> picks the newest version that fits.</p>
         <p lang="ko">desk-look 은 최신 Claude Code 를 따르고 거기서만 시험합니다. Claude Code 를 최신으로 유지하세요. 버전마다 돌 수 있는 가장 옛 Claude Code 를 적어 두어, 그보다 옛 Claude Code 에는 설치되지 않고 <code>/desk-update</code> 는 맞는 가장 새 버전을 고릅니다.</p>
+        <p lang="ja">desk-look は最新の Claude Code に合わせて作られ、動作確認も最新版だけで行っています。Claude Code は最新の状態に保ってください。各バージョンには動作する最も古い Claude Code が記されていて、それより古い Claude Code にはインストールされません。<code>/desk-update</code> は、合うものの中で最も新しいバージョンを選びます。</p>
+        <p lang="zh-CN">desk-look 紧跟 Claude Code 最新版，也只在最新版上测试，请保持 Claude Code 为最新。每个版本都注明了可运行的最旧 Claude Code 版本，更旧的 Claude Code 不会安装它，<code>/desk-update</code> 会选择适用的最新版本。</p>
         <p lang="en">Image thumbnails and round bubble corners draw in kitty, Ghostty and iTerm2 3.5 or later, and inside tmux 3.3 or later. The gray fills follow the <a href="https://omarchy.org">omarchy</a> theme; elsewhere the bubble is a rounded border. <a href="https://github.com/KyongSik-Yoon/cc-desktop-mod/blob/main/docs/reference.md#behavior-by-environment">Behavior by environment</a></p>
         <p lang="ko">이미지 미리보기와 둥근 말풍선 모서리는 kitty, Ghostty, iTerm2 3.5 이상에서, tmux 3.3 이상 안에서도 그립니다. 회색 면은 <a href="https://omarchy.org">omarchy</a> 테마를 따르고, 그 밖에서는 둥근 테두리 말풍선입니다. <a href="https://github.com/KyongSik-Yoon/cc-desktop-mod/blob/main/docs/reference.ko.md#환경별-동작">환경별 동작</a></p>
+        <p lang="ja">画像のサムネイルと吹き出しの丸い角は、kitty、Ghostty、iTerm2 3.5 以降で描かれ、tmux 3.3 以降の中でも使えます。グレーの面は <a href="https://omarchy.org">omarchy</a> のテーマに従い、それ以外の環境では吹き出しが丸い枠線になります。<a href="https://github.com/KyongSik-Yoon/cc-desktop-mod/blob/main/docs/reference.md#behavior-by-environment">環境ごとの動作（英語）</a></p>
+        <p lang="zh-CN">图片缩略图和气泡圆角可在 kitty、Ghostty 和 iTerm2 3.5 及以上版本中显示，在 tmux 3.3 及以上版本内也可以。灰色底色跟随 <a href="https://omarchy.org">omarchy</a> 主题，其他环境下气泡显示为圆角边框。<a href="https://github.com/KyongSik-Yoon/cc-desktop-mod/blob/main/docs/reference.md#behavior-by-environment">各环境下的表现（英文）</a></p>
         <p lang="en">Settings: search for <code>desk-look</code> in <code>/config</code>. <a href="https://github.com/KyongSik-Yoon/cc-desktop-mod/blob/main/docs/reference.md#settings">Every setting</a></p>
         <p lang="ko">설정은 <code>/config</code> 에서 <code>desk-look</code> 을 찾으면 됩니다. <a href="https://github.com/KyongSik-Yoon/cc-desktop-mod/blob/main/docs/reference.ko.md#설정">설정 전체 보기</a></p>
+        <p lang="ja">設定は <code>/config</code> で <code>desk-look</code> を検索してください。<a href="https://github.com/KyongSik-Yoon/cc-desktop-mod/blob/main/docs/reference.md#settings">すべての設定（英語）</a></p>
+        <p lang="zh-CN">设置：在 <code>/config</code> 中搜索 <code>desk-look</code>。<a href="https://github.com/KyongSik-Yoon/cc-desktop-mod/blob/main/docs/reference.md#settings">全部设置（英文）</a></p>
       </div>
     </div>
   </div>
@@ -959,11 +1056,13 @@ figcaption { margin-top: 14px; font-size: .9rem; color: var(--ink-2); max-width:
     <span>desk-look · MIT · <a href="https://github.com/KyongSik-Yoon">KyongSik-Yoon</a></span>
     <nav aria-label="Links">
       <a href="https://github.com/KyongSik-Yoon/cc-desktop-mod">GitHub</a>
-      <a href="https://github.com/KyongSik-Yoon/cc-desktop-mod/releases"><span lang="en">Releases</span><span lang="ko">릴리즈</span></a>
-      <a href="https://github.com/KyongSik-Yoon/cc-desktop-mod/issues"><span lang="en">Issues</span><span lang="ko">이슈</span></a>
+      <a href="https://github.com/KyongSik-Yoon/cc-desktop-mod/releases"><span lang="en">Releases</span><span lang="ko">릴리즈</span><span lang="ja">リリース</span><span lang="zh-CN">发行版</span></a>
+      <a href="https://github.com/KyongSik-Yoon/cc-desktop-mod/issues"><span lang="en">Issues</span><span lang="ko">이슈</span><span lang="ja">Issue</span><span lang="zh-CN">议题</span></a>
       <a href="https://github.com/KyongSik-Yoon/cc-desktop-mod#readme">README</a>
       <a href="https://github.com/KyongSik-Yoon/cc-desktop-mod/blob/main/README.ko.md">README (한국어)</a>
-      <a href="classic.html"><span lang="en">Earlier page</span><span lang="ko">이전 페이지</span></a>
+      <a href="https://github.com/KyongSik-Yoon/cc-desktop-mod/blob/main/README.ja.md">README (日本語)</a>
+      <a href="https://github.com/KyongSik-Yoon/cc-desktop-mod/blob/main/README.zh-CN.md">README (简体中文)</a>
+      <a href="classic.html"><span lang="en">Earlier page</span><span lang="ko">이전 페이지</span><span lang="ja">以前のページ</span><span lang="zh-CN">旧版页面</span></a>
     </nav>
   </div>
 </footer>
@@ -973,12 +1072,11 @@ figcaption { margin-top: 14px; font-size: .9rem; color: var(--ink-2); max-width:
   var root = document.documentElement
   var reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
   var all = function (sel, el) { return Array.prototype.slice.call((el || document).querySelectorAll(sel)) }
-  var titles = { en: 'desk-look for Claude Code', ko: 'desk-look — Claude Code 를 데스크톱 앱처럼' }
+  var titles = { en: 'desk-look for Claude Code', ko: 'desk-look — Claude Code 를 데스크톱 앱처럼', ja: 'desk-look — Claude Code をデスクトップアプリのように', 'zh-CN': 'desk-look — 让 Claude Code 像桌面应用一样' }
 
   // Language toggle
   function setLang(lang) {
-    root.dataset.lang = lang
-    root.lang = lang
+    siteLang(lang)
     document.title = titles[lang]
     all('[data-set-lang]').forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.setLang === lang)) })
     fit()
@@ -1150,7 +1248,7 @@ figcaption { margin-top: 14px; font-size: .9rem; color: var(--ink-2); max-width:
     else later()
   }
 
-  setLang(root.dataset.lang === 'ko' ? 'ko' : 'en')
+  setLang(root.dataset.lang)
 })()
 </script>
 </body>
