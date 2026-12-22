@@ -2406,7 +2406,7 @@ test('diff 패널 되돌리기는 두 번 눌러야 git restore', KO, async ($, 
   const PATCH = 'diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-a\n+b\n'
   on('process.run', ($, e) => {
     ran.push([...e.argv])
-    const stdout = e.argv.includes('--show-toplevel') ? '/repo\n' : e.argv[1] === 'diff' && e.argv[2] === 'HEAD' ? PATCH : e.argv.includes('--abbrev-ref') ? 'main\n' : ''
+    const stdout = e.argv.includes('--is-inside-work-tree') ? 'true\n/repo\nmain\n' : e.argv.includes('--show-toplevel') ? '/repo\n' : e.argv[1] === 'diff' && e.argv[2] === 'HEAD' ? PATCH : e.argv.includes('--abbrev-ref') ? 'main\n' : ''
     return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
   on('ui.open', () => ({ value: { isPlaced: true } }))
@@ -2964,7 +2964,7 @@ test('아래턱: 저장소·브랜치·diff 칩은 다른 밴드 위에(Heads up
   const PATCH = 'diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1,2 @@\n-a\n+b\n+c\n'
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('process.run', ($, e) => {
-    const stdout = e.argv.includes('--show-toplevel') ? '/src/myrepo\n' : e.argv[1] === 'diff' && e.argv[2] === 'HEAD' ? PATCH : e.argv.includes('--abbrev-ref') ? 'feature/x\n' : ''
+    const stdout = e.argv.includes('--is-inside-work-tree') ? 'true\n/src/myrepo\nfeature/x\n' : e.argv.includes('--show-toplevel') ? '/src/myrepo\n' : e.argv[1] === 'diff' && e.argv[2] === 'HEAD' ? PATCH : e.argv.includes('--abbrev-ref') ? 'feature/x\n' : ''
     return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
   on('ui.render', { component: 'AbovePrompt' }, ($, e) => {
@@ -3341,7 +3341,7 @@ test('턴 끝 카드 파일 → diff 패널 파일 짝짓기, 앞 줄이기', KO
 
 const DIFF_PATCH = 'diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1,2 @@\n-a\n+b\n+c\n'
 const gitStub = ($: unknown, e: { argv: string[] }) => {
-  const stdout = e.argv.includes('--show-toplevel') ? '/repo\n' : e.argv[1] === 'diff' && e.argv[2] === 'HEAD' ? DIFF_PATCH : e.argv.includes('--abbrev-ref') ? 'main\n' : ''
+  const stdout = e.argv.includes('--is-inside-work-tree') ? 'true\n/repo\nmain\n' : e.argv.includes('--show-toplevel') ? '/repo\n' : e.argv[1] === 'diff' && e.argv[2] === 'HEAD' ? DIFF_PATCH : e.argv.includes('--abbrev-ref') ? 'main\n' : ''
   return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
 }
 
@@ -3419,8 +3419,8 @@ test('diffAt 의 파일이 이미 커밋돼 있으면 그 파일을 마지막으
     const stdin = e.init?.stdin
     if (stdin !== undefined) stdins.push(`${argv.slice(0, 2).join(' ')}|${stdin}`)
     // 커밋 안 한 변경·브랜치 diff 는 없고(main), b.txt 를 바꾼 커밋 하나만 있다
-    const stdout = argv.includes('--show-toplevel')
-      ? '/repo\n'
+    const stdout = argv.includes('--is-inside-work-tree')
+      ? 'true\n/repo\nmain\n'
       : argv[1] === 'log' && argv.includes('--stdin')
         ? [SHA, 'abc1234', '고침', 'sam', '1 hour ago', '1 hour ago', '0', '0'].join('\x1f') + '\n'
         : argv[1] === 'show'
@@ -4778,6 +4778,7 @@ const scopeStub = ($: unknown, e: { argv: string[]; init?: { stdin?: string } })
   const argv = e.argv
   const out = (stdout: string, exitCode = 0) => ({ value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
   if (argv[0] !== 'git') return out('', 1)
+  if (argv.includes('--is-inside-work-tree')) return out('true\n/repo\nfeat/done\n')
   if (argv.includes('--show-toplevel')) return out('/repo\n')
   if (argv.includes('--abbrev-ref')) return out('feat/done\n')
   if (argv[1] === 'symbolic-ref') return out('origin/main\n')
@@ -5946,6 +5947,88 @@ describe('데스크톱 모양 diff', () => {
     expect(keptTree('p2', [1], build, () => false)).not.toBe(aborted)
   })
 
+  test('git 은 한 번에 묻고, 새 파일 diff 는 그 파일이 바뀌었을 때만 다시 읽는다. 첫 커밋 전·저장소 밖도 가린다', KO, async ($, on) => {
+    let where = { exitCode: 0, stdout: 'true\n/repo\nmain\n' }
+    const stats: Record<string, { size: number; mtimeMs: number; isLink: boolean }> = { '/repo/sub/a.txt': { size: 1, mtimeMs: 1, isLink: false }, '/repo/sub/b.txt': { size: 1, mtimeMs: 1, isLink: false }, '/repo/sub/link': { size: 1, mtimeMs: 1, isLink: true } }
+    let ran: string[][] = []
+    let info: unknown
+    on('state.set', { plugin: 'desk-look', key: 'repo' }, ($, e, next) => {
+      info = e.value
+      return next(e)
+    })
+    on('process.run', (($: unknown, e: { argv: string[] }) => {
+      ran.push(e.argv)
+      const out = e.argv[1] === 'rev-parse' ? where : { exitCode: 0, stdout: e.argv[1] === 'ls-files' ? 'a.txt\nb.txt\nlink\n' : e.argv.includes('--no-index') ? `diff --git a/${e.argv.at(-1)} b/${e.argv.at(-1)}\nnew file mode 100644\n--- /dev/null\n+++ b/${e.argv.at(-1)}\n@@ -0,0 +1 @@\n+x\n` : '' }
+      return { value: { ...out, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    }) as never)
+    on('fs.stat', (($: unknown, e: { path: string }) => {
+      const found = stats[e.path]
+      if (!found) throw new Error('ENOENT')
+      return { value: { kind: 'file', ...found } }
+    }) as never)
+    on('fs.read', () => {
+      throw new Error('ENOENT')
+    })
+    on('session.cwd', () => ({ value: '/repo/sub' }))
+    on('clock.now', () => ({ value: 0 }))
+    on('clock.every', () => ({ value: { cancel: () => undefined } }) as never)
+    on('session.messages', () => ({ value: [] as never }))
+    on('tool.call', () => ({ result: { stdout: '', stderr: '', interrupted: false } }) as never)
+    const bash = async () => {
+      ran = []
+      await $.tool.call({ tool: 'Bash', command: 'true' } as never)
+      await wait(60)
+      return { asked: ran.filter(argv => argv[1] === 'rev-parse').length, read: ran.filter(argv => argv.includes('--no-index')).map(argv => argv.at(-1)).sort() }
+    }
+    // 처음엔 모두, 그다음엔 심볼릭 링크만(가리키는 곳이 바뀌어도 알 수 없다)
+    expect(await bash()).toEqual({ asked: 1, read: ['a.txt', 'b.txt', 'link'] })
+    expect(info).toMatchObject({ name: 'repo', branch: 'main', isRepo: true, root: '/repo' })
+    expect(await bash()).toEqual({ asked: 1, read: ['link'] })
+    stats['/repo/sub/b.txt'] = { size: 1, mtimeMs: 2, isLink: false }
+    expect((await bash()).read).toEqual(['b.txt', 'link'])
+    delete stats['/repo/sub/a.txt']
+    expect((await bash()).read).toEqual(['a.txt', 'link'])
+    // 첫 커밋 전: HEAD 를 몰라 실패로 끝나도 저장소다
+    where = { exitCode: 128, stdout: 'true\n/repo\nHEAD\n' }
+    await bash()
+    expect(info).toMatchObject({ name: 'repo', branch: null, isRepo: true })
+    where = { exitCode: 128, stdout: '' }
+    expect(await bash()).toEqual({ asked: 1, read: [] })
+    expect(info).toMatchObject({ name: 'sub', branch: null, isRepo: false })
+  })
+
+  test('턴 동안 도구를 불러도 입력창 윗줄은 다시 그리지 않는다', KO, async ($, on) => {
+    on('process.run', gitStub as never)
+    on('fs.read', () => {
+      throw new Error('ENOENT')
+    })
+    on('clock.now', () => ({ value: 1_000_000 }))
+    on('clock.every', () => ({ value: { cancel: () => undefined } }) as never)
+    on('clock.after', () => new Promise(() => undefined) as never)
+    on('turn.start', ($, e) => ({ turnId: e.turnId }) as never)
+    on('session.messages', () => ({ value: [] as never }))
+    on('tool.call', () => ({ result: { stdout: 'ok', stderr: '', interrupted: false } }) as never)
+    let drawings = 0
+    on('ui.render', { component: 'AbovePrompt' }, ($, e) => {
+      drawings++
+      const { Text } = $.ui.resolve(e)
+      return <Text>engine-band</Text>
+    })
+    await $.turn.start({ text: '돌려 줘', turnId: 't1' } as never)
+    await $.tool.call({ tool: 'Bash', command: 'ls', tool_use_id: 'b0' } as never)
+    await wait(60)
+    const band = await $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'AbovePrompt', viewport: VIEWPORT, props: { hasSurvey: false, isWorking: true, maxRows: 30, bodyColumns: 96 } as never })
+    await band.drawn()
+    const before = drawings
+    for (const id of ['b1', 'b2', 'b3']) {
+      await $.tool.call({ tool: 'Bash', command: 'ls', tool_use_id: id } as never)
+      await wait(30)
+      await band.drawn()
+    }
+    expect(drawings).toBe(before)
+    await band.unmount()
+  })
+
   test('Bash 뒤 git 출력이 그대로면 diff 를 다시 적지 않고, 바뀌거나 /clear 로 비워지면 적는다', KO, async ($, on) => {
     let patch = THEMED_PATCH
     let written = 0
@@ -5955,7 +6038,7 @@ describe('데스크톱 모양 diff', () => {
       return next(e)
     })
     on('process.run', (($: unknown, e: { argv: string[] }) => {
-      const stdout = e.argv.includes('--show-toplevel') ? '/repo\n' : e.argv[1] === 'diff' && e.argv[2] === 'HEAD' ? patch : e.argv.includes('--abbrev-ref') ? 'main\n' : ''
+      const stdout = e.argv.includes('--is-inside-work-tree') ? 'true\n/repo\nmain\n' : e.argv.includes('--show-toplevel') ? '/repo\n' : e.argv[1] === 'diff' && e.argv[2] === 'HEAD' ? patch : e.argv.includes('--abbrev-ref') ? 'main\n' : ''
       return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     }) as never)
     on('fs.read', () => {
@@ -5988,7 +6071,7 @@ describe('데스크톱 모양 diff', () => {
   test('diff 패널: 굴리면 만든 트리를 다시 쓰고, 그 버튼·댓글 글·끝을 넘은 창도 맞는다', KO, async ($, on) => {
     lightTheme(on)
     on('process.run', (($: unknown, e: { argv: string[] }) => {
-      const stdout = e.argv.includes('--show-toplevel') ? '/repo\n' : e.argv[1] === 'diff' && e.argv[2] === 'HEAD' ? THEMED_PATCH : e.argv.includes('--abbrev-ref') ? 'main\n' : ''
+      const stdout = e.argv.includes('--is-inside-work-tree') ? 'true\n/repo\nmain\n' : e.argv.includes('--show-toplevel') ? '/repo\n' : e.argv[1] === 'diff' && e.argv[2] === 'HEAD' ? THEMED_PATCH : e.argv.includes('--abbrev-ref') ? 'main\n' : ''
       return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     }) as never)
     on('ui.open', () => ({ value: { isPlaced: true } }))
@@ -6178,7 +6261,7 @@ describe('데스크톱 모양 diff', () => {
   test('테마를 알면 diff 패널을 데스크톱처럼, 큰 파일은 보이는 곳만 그린다', KO, async ($, on) => {
     lightTheme(on)
     on('process.run', (($: unknown, e: { argv: string[] }) => {
-      const stdout = e.argv.includes('--show-toplevel') ? '/repo\n' : e.argv[1] === 'diff' && e.argv[2] === 'HEAD' ? THEMED_PATCH : e.argv.includes('--abbrev-ref') ? 'main\n' : ''
+      const stdout = e.argv.includes('--is-inside-work-tree') ? 'true\n/repo\nmain\n' : e.argv.includes('--show-toplevel') ? '/repo\n' : e.argv[1] === 'diff' && e.argv[2] === 'HEAD' ? THEMED_PATCH : e.argv.includes('--abbrev-ref') ? 'main\n' : ''
       return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     }) as never)
     on('ui.open', () => ({ value: { isPlaced: true } }))
@@ -6228,7 +6311,7 @@ describe('데스크톱 모양 diff', () => {
     // 파일이 둘이어야 모두 펴기(z)가 있다
     const patch = `diff --git a/w.ts b/w.ts\n--- a/w.ts\n+++ b/w.ts\n@@ -1 +1 @@\n-short\n+${long}\ndiff --git a/v.ts b/v.ts\n--- a/v.ts\n+++ b/v.ts\n@@ -1 +1 @@\n-a\n+b`
     on('process.run', (($: unknown, e: { argv: string[] }) => {
-      const stdout = e.argv.includes('--show-toplevel') ? '/repo\n' : e.argv[1] === 'diff' && e.argv[2] === 'HEAD' ? patch : e.argv.includes('--abbrev-ref') ? 'main\n' : ''
+      const stdout = e.argv.includes('--is-inside-work-tree') ? 'true\n/repo\nmain\n' : e.argv.includes('--show-toplevel') ? '/repo\n' : e.argv[1] === 'diff' && e.argv[2] === 'HEAD' ? patch : e.argv.includes('--abbrev-ref') ? 'main\n' : ''
       return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     }) as never)
     on('ui.open', () => ({ value: { isPlaced: true } }))
@@ -6257,7 +6340,7 @@ describe('데스크톱 모양 diff', () => {
   test('스크롤 없이 창이 바뀌어도(터미널 크기·원격 접속) 엔진이 알려 준 창 자리를 그린다', KO, async ($, on) => {
     lightTheme(on)
     on('process.run', (($: unknown, e: { argv: string[] }) => {
-      const stdout = e.argv.includes('--show-toplevel') ? '/repo\n' : e.argv[1] === 'diff' && e.argv[2] === 'HEAD' ? THEMED_PATCH : e.argv.includes('--abbrev-ref') ? 'main\n' : ''
+      const stdout = e.argv.includes('--is-inside-work-tree') ? 'true\n/repo\nmain\n' : e.argv.includes('--show-toplevel') ? '/repo\n' : e.argv[1] === 'diff' && e.argv[2] === 'HEAD' ? THEMED_PATCH : e.argv.includes('--abbrev-ref') ? 'main\n' : ''
       return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     }) as never)
     on('ui.open', () => ({ value: { isPlaced: true } }))
@@ -6296,7 +6379,7 @@ describe('데스크톱 모양 diff', () => {
       return <Text>engine-band</Text>
     })
     on('process.run', (($: unknown, e: { argv: string[] }) => {
-      const stdout = e.argv.includes('--show-toplevel') ? '/repo\n' : e.argv[1] === 'diff' && e.argv[2] === 'HEAD' ? THEMED_PATCH : e.argv.includes('--abbrev-ref') ? 'main\n' : ''
+      const stdout = e.argv.includes('--is-inside-work-tree') ? 'true\n/repo\nmain\n' : e.argv.includes('--show-toplevel') ? '/repo\n' : e.argv[1] === 'diff' && e.argv[2] === 'HEAD' ? THEMED_PATCH : e.argv.includes('--abbrev-ref') ? 'main\n' : ''
       return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     }) as never)
     on('ui.open', () => ({ value: { isPlaced: true } }))
@@ -6535,7 +6618,7 @@ describe('diff 패널: 안 바뀐 줄 펴기·거르기·기준 고르기·파�
   test('diffAt 에 줄이 있으면 그 줄 둘레만 펴고(구간 안·마지막 hunk 뒤) 그 줄 번호를 표시한다', { ...KO, plugins: [reviewStub] }, async ($, on) => {
     themed(on, { '/repo/src/cart.ts': lines(40, { 2: 'L2', 21: 'L21' }) })
     on('process.run', (($: unknown, e: { argv: string[] }) =>
-      out(e.argv[1] === 'diff' && e.argv[2] === 'HEAD' ? CART : e.argv.includes('--show-toplevel') ? '/repo\n' : e.argv.includes('--abbrev-ref') ? 'main\n' : '')) as never)
+      out(e.argv[1] === 'diff' && e.argv[2] === 'HEAD' ? CART : e.argv.includes('--is-inside-work-tree') ? 'true\n/repo\nmain\n' : e.argv.includes('--show-toplevel') ? '/repo\n' : e.argv.includes('--abbrev-ref') ? 'main\n' : '')) as never)
     await $.prompt.submit({ text: '테마', origin: { kind: 'composer' }, wait: false } as never)
     const pane = await mountDiff($)
     const texts = async () => JSON.stringify(await pane.drawn())
@@ -6563,7 +6646,7 @@ describe('diff 패널: 안 바뀐 줄 펴기·거르기·기준 고르기·파�
         diffs++
         return out(CART)
       }
-      return out(e.argv.includes('--show-toplevel') ? '/repo\n' : e.argv.includes('--abbrev-ref') ? 'main\n' : '')
+      return out(e.argv.includes('--is-inside-work-tree') ? 'true\n/repo\nmain\n' : e.argv.includes('--show-toplevel') ? '/repo\n' : e.argv.includes('--abbrev-ref') ? 'main\n' : '')
     }) as never)
     await $.prompt.submit({ text: '테마', origin: { kind: 'composer' }, wait: false } as never)
     await $.command.run({ command: 'desk-diff', args: '' } as never)
@@ -6600,6 +6683,7 @@ describe('diff 패널: 안 바뀐 줄 펴기·거르기·기준 고르기·파�
     const asked: string[] = []
     on('process.run', (($: unknown, e: { argv: string[]; init?: { stdin?: string } }) => {
       const argv = e.argv
+      if (argv.includes('--is-inside-work-tree')) return out('true\n/repo\nfeat/x\n')
       if (argv.includes('--show-toplevel')) return out('/repo\n')
       if (argv.includes('--abbrev-ref')) return out('feat/x\n')
       if (argv[1] === 'symbolic-ref') return out('origin/main\n')
@@ -7238,6 +7322,12 @@ test('턴 동안은 기록을 다시 읽지 않고 tool.call 결과로 묶음을
       ] as never,
     }
   ))
+  // 묶음 행에 쓴 것: 고친 호출의 묶음만 쓴다
+  let rows: string[] = []
+  on('state.set', { plugin: 'desk-look', key: 'runRow' }, ($, e, next) => {
+    rows.push(`${e.id}:${((e.value as { calls?: { isRunning: boolean }[] } | null)?.calls ?? []).filter(item => !item.isRunning).length}`)
+    return next(e)
+  })
   const row = async () => {
     const mounted = await $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'ToolUse', requestId: 'b1', viewport: VIEWPORT, props: { tool_use_id: 'b1', tool: 'Bash', input: { command: 'ls' }, isRunning: true, isErrored: false, isInterrupted: false } })
     const drawn = JSON.stringify(await mounted.drawn())
@@ -7250,6 +7340,8 @@ test('턴 동안은 기록을 다시 읽지 않고 tool.call 결과로 묶음을
   await wait(30)
   expect(reads).toBe(1)
   expect(await row()).toContain('···')
+  expect(rows.sort()).toEqual(['b1:0', 'b2:0'])
+  rows = []
   // 결과는 tool.call 에서, 기록에 붙는 결과 메시지는 다시 읽지 않는다
   await $.tool.call({ tool: 'Bash', command: 'ls', tool_use_id: 'b1' } as never)
   await $.tool.call({ tool: 'Bash', command: 'pwd', tool_use_id: 'b2' } as never)
@@ -7257,6 +7349,7 @@ test('턴 동안은 기록을 다시 읽지 않고 tool.call 결과로 묶음을
   await wait(30)
   expect(reads).toBe(1)
   expect(await row()).not.toContain('···')
+  expect(rows).toEqual(['b1:1', 'b1:2'])
   // 모르는 호출이 붙으면 다시 읽는다
   await $.session.append({ message: { type: 'assistant', role: 'assistant', content: [{ type: 'tool_use', id: 'zz', name: 'Bash', input: {} }] } } as never)
   await wait(30)
