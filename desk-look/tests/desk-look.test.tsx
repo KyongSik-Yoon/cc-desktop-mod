@@ -1661,6 +1661,8 @@ describe('진행 띠', () => {
     expect(drawn).not.toContain('◉')
     expect(drawn).toContain('단계 2')
     expect(timers.some(timer => timer.ms === 60_000)).toBe(true)
+    // 글자 하나짜리 버튼은 세 칸(양옆 한 칸씩)을 누를 수 있다
+    expect(((await mounted.find({ type: 'Button', key: 'band-close' })) as { props?: { label?: string } } | undefined)?.props?.label).toBe(' ✕ ')
     await mounted.press({ key: 'band-close' })
     await mounted.unmount()
     ;({ mounted, drawn } = await above())
@@ -3638,6 +3640,48 @@ test('메인 턴 중 서브에이전트 턴이 시작해도 턴 끝 카드의 �
   const row = await $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'TurnDuration', viewport: VIEWPORT, props: { word: 'Baked', durationMs: 3000 } })
   expect(await row.find({ type: 'Text', text: /Edited 1 file/ })).toBeDefined()
   await row.unmount()
+})
+
+test('턴 끝 카드의 ◫ 는 세 칸짜리 버튼이고, 터미널 바탕을 알면 회색 바탕을 깐다', KO, async ($, on) => {
+  let toml: string | null = null
+  on('process.run', gitStub as never)
+  on('env.get', ($, e) => ({ value: ({ HOME: '/home/t', COLORTERM: 'truecolor', TERM: 'xterm-256color' } as Record<string, string>)[String((e as { name?: string }).name)] as never }))
+  on('command.register', () => ({ value: undefined as never }))
+  on('clock.every', () => ({ value: undefined }))
+  on('session.start', ($, e) => e as never)
+  on('clock.now', () => ({ value: 0 }))
+  on('fs.read', (_$, e) => {
+    if (toml !== null && String((e as { path?: unknown }).path).endsWith('colors.toml')) return { value: toml } as never
+    throw new Error('ENOENT')
+  })
+  on('tool.call', () => ({ result: 'ok' }) as never)
+  on('turn.start', ($, e) => ({ turnId: e.turnId }) as never)
+  on('turn.complete', () => ({ text: '고쳤어요' }) as never)
+  on('ui.render', { component: 'TurnDuration' }, ($, e) => {
+    const { Text } = $.ui.resolve(e)
+    return <Text>Baked for 3s</Text>
+  })
+  const card = async (turnId: string, durationMs: number) => {
+    await $.turn.start({ text: '고쳐 줘', turnId } as never)
+    await wait(30)
+    await $.tool.call({ tool: 'Edit', file_path: '/repo/a.md', old_string: 'a', new_string: 'b' } as never)
+    await $.tool.call({ tool: 'Edit', file_path: '/repo/b.ts', old_string: 'a', new_string: 'b' } as never)
+    await $.turn.complete({ durationMs, reason: 'answer', answer: '고쳤어요', turnId } as never)
+    const row = await $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'TurnDuration', viewport: VIEWPORT, props: { word: 'Baked', durationMs } })
+    const button = JSON.stringify(await row.find({ type: 'Button', key: `preview-card-${durationMs}-/repo/a.md` }))
+    expect(await row.find({ type: 'Button', key: `preview-card-${durationMs}-/repo/b.ts` })).toBeUndefined()
+    await row.unmount()
+    return button
+  }
+  const plain = await card('t1', 3000)
+  expect(plain).toContain('" ◫ "')
+  expect(plain).not.toContain('backgroundColor')
+  toml = 'mode = "light"\nbackground = "#fafafa"\n'
+  await $.session.start({ source: 'startup', cwd: '/repo', surface: 'terminal' } as never)
+  await wait(50)
+  const filled = await card('t2', 4000)
+  expect(filled).toContain('" ◫ "')
+  expect(filled).toContain('backgroundColor')
 })
 
 test('있던 파일을 Write 로 덮어쓰면 턴 끝 카드는 결과의 헌크로 센다', KO, async ($, on) => {

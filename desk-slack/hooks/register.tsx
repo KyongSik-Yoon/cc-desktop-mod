@@ -365,9 +365,10 @@ export const register: Register = (on, options) => {
     const myId = (me as { id?: string } | undefined)?.id ?? ''
     const when = (ts: string) => ago(Number(ts.split('.')[0]) * 1000, now)
     // 스레드 도구에 규칙이 없으면 "답글 N개" 는 글자만, 방 위에 넣을 규칙
+    // 글자 하나짜리는 누를 자리가 한 칸뿐이라 양옆을 한 칸씩 더 둔다(desk-look 의 iconLabel 과 같은 모양).
     const closer = (room: SlackRoom) => {
       const isArmed = armed[`slack:close:${room.id}`] ?? false
-      return <Button key={`slack-close-${room.id}`} plain dimColor={!isArmed} label={isArmed ? T.slackCloseConfirm : '✕'} onPress={() => void armSlackClose($, room.id, isArmed)} />
+      return <Button key={`slack-close-${room.id}`} plain dimColor={!isArmed} label={isArmed ? T.slackCloseConfirm : ' ✕ '} onPress={() => void armSlackClose($, room.id, isArmed)} />
     }
 
     const room = view === null ? undefined : state?.inbox.rooms[view.channel]
@@ -496,7 +497,7 @@ export const register: Register = (on, options) => {
     const rows = rooms.map(item => {
       const age = when(item.lastTs)
       const lead = item.lastFrom === null ? `${T.slackMe}: ` : item.kind === 'group' ? `${item.lastFrom}: ` : ''
-      const room = Math.max(8, columns - nameRoom - cellWidth(age) - 10)
+      const room = Math.max(8, columns - nameRoom - cellWidth(age) - 12)
       return (
         <Box key={`slack-row-${item.id}`} columnGap={1}>
           {rowButton(
