@@ -23,6 +23,7 @@ const ko = {
   // 여러 줄 입력칸 뒤 버튼: 쓴 글을 한 번에 비운다(엔진 칸의 ^U 는 한 줄씩만 지운다)
   inputClear: '지우기',
   commentsSent: (count: number) => `줄 댓글 ${count}개를 같이 보냈어요`,
+  sentRow: (count: number) => `줄 댓글 ${count}개`,
   // 미리보기 패널의 원문 줄 보기: 문서가 바뀌어 댓글이 짚은 줄 글이 달라졌을 때
   commentStale: '(줄이 바뀜)',
   previewComment: '≡ 줄 번호로',
@@ -386,6 +387,7 @@ const en: Strings = {
   cancel: 'Cancel',
   inputClear: 'Clear',
   commentsSent: (count: number) => `Sent ${count} line comment${count === 1 ? '' : 's'} with it`,
+  sentRow: (count: number) => `${count} line comment${count === 1 ? '' : 's'}`,
   commentStale: '(line changed)',
   previewComment: '≡ line numbers',
   previewAnswer: "Claude's answer",

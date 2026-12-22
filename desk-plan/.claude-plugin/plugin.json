@@ -1,6 +1,6 @@
 {
   "name": "desk-plan",
-  "version": "0.87.3",
+  "version": "0.88.1",
   "engines": {
     "claude-code": ">=2.1.354"
   },

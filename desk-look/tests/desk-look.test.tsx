@@ -5499,6 +5499,57 @@ describe('미리보기 패널', () => {
     await row.unmount()
   })
 
+  test('보낸 줄 댓글은 그 프롬프트가 대화에 붙은 뒤 모델이 읽지 않는 행으로 한 번 남고, 하나면 그대로 여럿이면 눌러 펼친다', KO, async ($, on) => {
+    docWorld(on, { '/repo/PLAN.md': ['첫 문단', '', '둘째 문단'].join('\n') })
+    // 엔진처럼 프롬프트와 context 행이 submit 이 끝나기 전에 붙는다
+    on('prompt.submit', async ($, e) => {
+      if (e.text === '막힘') return { drop: 'no' } as never
+      await add('u0')
+      expect(rows).toEqual([])
+      await add('u1', 'hook_additional_context')
+      return e as never
+    })
+    const rows: { type: string; name?: string; data?: unknown }[] = []
+    on('session.append', { door: 'note' }, async ($, e, next) => {
+      rows.push(e.message as never)
+      return next(e)
+    })
+    await $.tool.call({ tool: 'mcp__desk-look__preview', path: '/repo/PLAN.md' } as never)
+    const pane = await $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'Pane', requestId: 'desk-preview', viewport: VIEWPORT, props: { title: 'PLAN.md', isFocused: true, bodyColumns: 70 } as never })
+    await pane.press({ key: 'note-2' })
+    const input = (await pane.find({ type: 'Input' })) as { key?: string } | undefined
+    await pane.input({ key: input?.key ?? '', text: '왜?' })
+    await pane.unmount()
+    const add = (uuid: string, name?: string) =>
+      $.session.append({
+        door: name ? 'hook-context' : 'prompt',
+        origin: { kind: 'composer' },
+        uuid,
+        message: { type: name ? 'attachment' : 'user', role: 'user', content: [{ type: 'text', text: '고쳐줘' }], ...(name ? { name } : {}) },
+      } as never)
+    await $.prompt.submit({ text: '막힘', origin: { kind: 'composer' }, wait: false } as never)
+    await add('u9', 'hook_additional_context')
+    await wait(30)
+    expect(rows).toEqual([])
+    await $.prompt.submit({ text: '고쳐줘', origin: { kind: 'composer' }, wait: false } as never)
+    await add('u2', 'hook_additional_context')
+    await wait(30)
+    expect(rows.map(row => [row.type, row.name, row.data])).toEqual([['system', 'desk-look.comments', { comments: [{ at: 'PLAN.md:3', body: '왜?' }] }]])
+
+    // 하네스는 플러그인 자기 자리를 mount 하지 못해 그림만 받아 본다(누르기는 실화면으로 확인했다).
+    const draw = async (comments: { at: string; body: string }[]) =>
+      JSON.stringify(await $.ui.render({ plugin: 'desk-look', surface: 'terminal', component: 'comments', requestId: 'row:a', viewport: VIEWPORT, props: { text: '', data: { comments } } } as never))
+    const one = await draw([{ at: 'PLAN.md:3', body: '왜?' }])
+    expect(one).toContain('PLAN.md:3  왜?')
+    expect(one).not.toContain('Button')
+    const long = await draw([{ at: 'PLAN.md:3', body: '첫 줄\n둘째 줄' }])
+    expect(long).toContain('첫 줄 ↵ 둘째 줄')
+    expect(long).toContain('Button')
+    const many = await draw([{ at: '3', body: '왜?' }, { at: '5–6', body: '둘' }])
+    expect(many).toContain('줄 댓글 2개')
+    expect(many).not.toContain('왜?')
+  })
+
   test('순수 함수: 그려진 문서의 덩어리마다 원문 줄 범위(front matter·하위 목록·여러 줄 문단·CRLF)', KO, () => {
     const doc = ['---', 'a: 1', '---', '# 제목', '', '문단 첫 줄', '이어진 줄', '', '- 하나', '  이어서', '  - 하위', '- [ ] 할 일', '', '  둘째 문단', '', '---', '', '```ts', 'x', '', 'y', '```', '| a | b |', '|---|---|', '| 1 | 2 |', '', '> 인용', '> 둘째', '', '1. 하나', '2. 둘'].join('\n')
     const expected = [[3, 3], [5, 6], [8, 9], [10, 10], [11, 11], [13, 13], [17, 21], [22, 24], [26, 27], [29, 29], [30, 30]]
@@ -5516,9 +5567,13 @@ describe('미리보기 패널', () => {
     await $.tool.call({ tool: 'mcp__desk-look__preview', path: '/repo/PLAN.md' } as never)
     const pane = await $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'Pane', requestId: 'desk-preview', viewport: VIEWPORT, props: { title: 'PLAN.md', isFocused: true, bodyColumns: 70 } as never })
     for (const line of [0, 2, 5, 6, 7]) expect(await pane.find({ type: 'Button', key: `note-${line}` })).toBeDefined()
+    // ✎ 는 포인터를 올린 덩어리에만 보이고, 고른 덩어리에는 늘 보인다
+    const hidden = async () => JSON.stringify(await pane.drawn()).split('"display":"none"').length - 1
+    expect(await hidden()).toBe(5)
     // 다른 덩어리를 누르면 옮겨 가고, 같은 덩어리를 다시 누르면 닫힌다
     await pane.press({ key: 'note-2' })
     expect(JSON.stringify(await pane.find({ type: 'Input' }))).toContain('3–4번 줄')
+    expect(await hidden()).toBe(4)
     await pane.press({ key: 'note-6' })
     expect(JSON.stringify(await pane.find({ type: 'Input' }))).toContain('7번 줄')
     await pane.press({ key: 'note-6' })
