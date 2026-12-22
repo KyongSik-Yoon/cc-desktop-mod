@@ -1,7 +1,7 @@
 import type { On, RenderSurface } from 'claude-code'
 import { describe, expect, mock, test } from 'claude-code/testing'
 
-import { LEASE_MS, closeRoom, emptyInbox, findSlackServer, holdsLease, inboxCall, mergeInbox, notices, parseHistory, parseMe, parseSearch, parseThread, readRoom, resultText, roomList, sendCall, slackFiles, slackMarkdown, slackText, snippet, tsCompare, unreadCount } from '../hooks/slack'
+import { AWAY_MS, LEASE_MS, closeRoom, emptyInbox, findSlackServer, forgetUnread, holdsLease, inboxCall, mergeInbox, notices, parseHistory, parseMe, parseSearch, parseThread, readRoom, repliesCall, resultText, roomList, sendCall, slackFiles, slackMarkdown, slackText, snippet, tsCompare, unreadCount } from '../hooks/slack'
 import { parseBlocks } from '../hooks/shared/markdown'
 import { treeRows } from '../hooks/shared/jumps'
 
@@ -242,6 +242,79 @@ describe('Slack 패널', () => {
     expect(threaded.inbox.rooms.D01).toMatchObject({ unread: 1, lastThread: '1792131860.241069', preview: '스레드 새 글' })
   })
 
+  test('다른 데서 답장한 방은 읽은 방: 그 뒤에 온 것만 센다. 닫은 방은 열지 않는다', () => {
+    const now = 1792200000
+    const mine = { from: 'Me Myself <me@example.com>', fromId: ME }
+    const seen = mergeInbox({ ...emptyInbox(), watermark: '1792131000.0' }, parseSearch(search({ ...KEVIN, ts: '1792131100.1', text: '하나' }, { ...KEVIN, ts: '1792131200.1', text: '둘' }, { ...GROUP, ts: '1792131300.1', text: '셋' })), ME, now).inbox
+    expect(unreadCount(seen)).toBe(3)
+    // D01 에는 휴대폰으로, C02 에는 커넥터로([BOT] 이 붙는다) 답했다
+    const bot = search({ ...GROUP, ...mine, ts: '1792131400.1', text: '커넥터로 답함' }).replace(`(ID: ${ME}) \n`, `(ID: ${ME})  [BOT]\n`)
+    expect(bot).toContain('[BOT]')
+    const replied = mergeInbox(seen, [...parseSearch(search({ ...KEVIN, ...mine, ts: '1792131250.1', text: '답했음' })), ...parseSearch(bot)], ME, now)
+    expect(replied.inbox.rooms.D01).toMatchObject({ unread: 0, lastFrom: null, preview: '답했음' })
+    expect(replied.inbox.rooms.C02).toMatchObject({ unread: 0, lastFrom: null, preview: '커넥터로 답함' })
+    expect(replied.inbox.watermark).toBe(seen.watermark)
+    // 한 번에 같이 읽어도: 내 답장 앞의 글은 세지도 알리지도 않고, 뒤의 글만
+    const mixed = mergeInbox(seen, parseSearch(search({ ...KEVIN, ts: '1792132000.1', text: '넷' }, { ...KEVIN, ...mine, ts: '1792132100.1', text: '응' }, { ...KEVIN, ts: '1792132200.1', text: '다섯' })), ME, now)
+    expect(mixed.inbox.rooms.D01).toMatchObject({ unread: 1, lastFrom: 'kevin', preview: '다섯' })
+    expect(mixed.fresh.map(message => message.ts)).toEqual(['1792132200.1'])
+    // 이미 본 답장을 다시 받아도 그 뒤의 안 읽음은 그대로
+    expect(mergeInbox(mixed.inbox, parseSearch(search({ ...KEVIN, ...mine, ts: '1792132100.1', text: '응' })), ME, now).inbox.rooms.D01).toMatchObject({ unread: 1 })
+    expect(mergeInbox(closeRoom(seen, 'D01'), parseSearch(search({ ...KEVIN, ...mine, ts: '1792131250.1', text: '답했음' })), ME, now).inbox.rooms.D01).toBeUndefined()
+    expect(repliesCall(ME, 100).args).toMatchObject({ filters: 'from:<@U0ME>', channel_types: 'im,mpim', after: '100', sort: 'timestamp' })
+  })
+
+  test('지켜보지 않은 동안 온 글과 그 전의 안 읽음은 세지 않고 표시만 한다', () => {
+    const nowMs = 1792200000_000
+    const inbox = { ...mergeInbox({ ...emptyInbox(), watermark: '1792131000.0' }, parseSearch(search({ ...KEVIN, ts: '1792131100.1', text: '하나' })), ME, 0).inbox, checkedAt: nowMs - AWAY_MS }
+    expect(forgetUnread(inbox, nowMs)).toBe(inbox)
+    const back = forgetUnread(inbox, nowMs + 1)
+    expect(back.rooms.D01).toMatchObject({ unread: 0, isAway: true })
+    // 버전을 올리기 전에 저장된 것(checkedAt 없음)도 마찬가지
+    expect(unreadCount(forgetUnread({ ...inbox, checkedAt: undefined }, nowMs))).toBe(0)
+    const merged = mergeInbox(back, parseSearch(search({ ...KEVIN, ts: '1792199000.1', text: '꺼진 동안' }, { ...GROUP, ts: '1792199970.1', text: '방금' })), ME, 1792200000, 1792199940)
+    expect(merged.inbox.rooms.D01).toMatchObject({ unread: 0, isAway: true, preview: '꺼진 동안' })
+    expect(merged.inbox.rooms.C02).toMatchObject({ unread: 1, isAway: false })
+    expect(merged.fresh.map(message => message.ts)).toEqual(['1792199970.1'])
+    // 방을 읽으면 표시도 지운다
+    expect(readRoom(merged.inbox, 'D01', [], ME).rooms.D01).toMatchObject({ unread: 0, isAway: false })
+  })
+
+  test('다시 켜면 쌓여 있던 안 읽음이 바로 내려가고, 꺼진 동안 온 글은 ○ 로만, 답장한 방은 읽음으로', KO, async ($, on) => {
+    const room = (id: string, title: string) => ({ id, kind: 'dm', title, lastTs: '1792100000.1', lastFrom: title, lastThread: null, preview: '옛 글', unread: 4, link: null })
+    const slackMe = { server: 'claude_ai_Slack', id: ME }
+    const slackInbox = { watermark: '1792100000.1', notified: '1792100000.1', checkedAt: 1792100000_000, rooms: { D01: room('D01', 'kevin'), D09: room('D09', 'mina') } }
+    const mina = { channel: 'D09', kind: 'DM' as const, people: 'Me Myself (ID: U0ME), mina (ID: U0MN)', from: 'Me Myself <me@example.com>', fromId: ME }
+    const { calls, notified } = slackEngine(on, () => search({ ...KEVIN, ts: '1792190000.1', text: '꺼진 동안' }), { store: { slackMe, slackInbox }, replies: () => search({ ...mina, ts: '1792190500.1', text: '휴대폰 답장' }) })
+    let unread: unknown
+    on('state.set', { plugin: 'desk-slack', key: 'unread' }, ($, e, next) => {
+      unread = e.value
+      return next(e)
+    })
+    on('session.start', ($, e) => e as never)
+    on('command.register', () => ({ value: undefined as never }))
+    on('clock.every', () => ({ value: undefined }) as never)
+    // 확인하기 전, 세션이 켜질 때부터 0 이다
+    await $.session.start({ source: 'startup', cwd: '/repo' } as never)
+    await wait(50)
+    expect(unread).toBe(0)
+    await $.command.run({ command: 'desk-slack', args: '' } as never)
+    expect(calls.slice(0, 2).map(call => call.args.filters)).toEqual(['to:<@U0ME>', 'from:<@U0ME>'])
+    // 새 글도 안 읽음도 없으면 내 답장은 더 묻지 않는다(검색은 워터마크의 글을 늘 다시 준다)
+    const asked = calls.length
+    await $.command.run({ command: 'desk-slack', args: '' } as never)
+    expect(calls.slice(asked).map(call => call.args.filters)).toEqual(['to:<@U0ME>'])
+    expect(unread).toBe(0)
+    expect(notified).toEqual([])
+    const pane = await $.ui.mount({ plugin: 'desk-slack', surface: 'terminal', component: 'Pane', requestId: 'desk-slack', viewport: VIEWPORT, props: { title: 'Slack', isFocused: true, bodyColumns: 96 } as never })
+    const drawn = JSON.stringify(await pane.drawn())
+    expect(drawn).toContain('○ kevin')
+    expect(drawn).toContain('꺼진 동안')
+    expect(drawn).toContain('  mina')
+    expect(drawn).toContain('휴대폰 답장')
+    await pane.unmount()
+  })
+
   test('받은 편지를 읽을 세션(임대)과 받은 편지 호출 모양', () => {
     expect(holdsLease(null, 's1', 0)).toBe(true)
     expect(holdsLease({ session: 's1', at: 0 }, 's1', 10)).toBe(true)
@@ -252,7 +325,7 @@ describe('Slack 패널', () => {
 
   // 엔진 흉내: 도구 목록·판정·MCP 응답. rules 가 false 인 도구는 세션 판정이 ask 다.
   // isClockMocked: 시계는 테스트가 mock.clock 으로 따로 돌린다.
-  function slackEngine(on: On, inbox: () => string, options: { rules?: (tool: string) => boolean; surfaces?: () => RenderSurface[]; isClockMocked?: boolean; store?: Record<string, unknown>; history?: () => string } = {}) {
+  function slackEngine(on: On, inbox: () => string, options: { rules?: (tool: string) => boolean; surfaces?: () => RenderSurface[]; isClockMocked?: boolean; store?: Record<string, unknown>; history?: () => string; replies?: () => string } = {}) {
     const { rules = () => true, surfaces = () => ['terminal'] } = options
     const calls: Array<{ tool: string; args: Record<string, unknown> }> = []
     const notified: Array<{ text: string; title?: string }> = []
@@ -282,7 +355,7 @@ describe('Slack 패널', () => {
         case 'slack_read_user_profile':
           return text({ result: `User ID: ${ME}\nUsername: me\n` })
         case 'slack_search_public_and_private':
-          return text({ results: inbox() })
+          return text({ results: String(e.args.filters).startsWith('from:') ? (options.replies?.() ?? search()) : inbox() })
         case 'slack_read_channel':
           return text({ messages: options.history?.() ?? HISTORY })
         case 'slack_read_thread':

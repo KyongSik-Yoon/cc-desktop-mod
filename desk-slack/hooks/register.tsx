@@ -7,6 +7,7 @@ import {
   closeRoom,
   emptyInbox,
   findSlackServer,
+  forgetUnread,
   historyCall,
   holdsLease,
   inboxCall,
@@ -18,6 +19,7 @@ import {
   parseSearch,
   profileCall,
   readRoom,
+  repliesCall,
   resultText,
   roomList,
   sendCall,
@@ -29,6 +31,7 @@ import {
   slackText,
   tsCompare,
   unreadCount,
+  wasAway,
 } from './slack'
 import type { SlackCall } from './slack'
 import { T, langFromConfig, langSetting, setLang } from './i18n'
@@ -101,10 +104,11 @@ async function findSlack($: EngineInterface): Promise<SlackServer | null> {
   return findSlackServer(tools.filter(tool => tool.mcp).map(tool => tool.name))
 }
 
-// $.store 는 떠 있는 세션끼리 같이 본다(2.1.302 실측). 모양이 다르면 빈 받은 편지.
+// $.store 는 떠 있는 세션끼리 같이 본다(2.1.302 실측). 모양이 다르면 빈 받은 편지. 한동안 아무 세션도 지켜보지 않았으면
+// 세어 둔 안 읽음은 내려놓고 준다(slack.ts forgetUnread).
 async function readInbox($: EngineInterface): Promise<SlackInbox> {
   const kept = (await $.store.get('slackInbox').catch(() => undefined)) as SlackInbox | undefined
-  return kept && typeof kept === 'object' && kept.rooms && typeof kept.rooms === 'object' ? kept : emptyInbox()
+  return kept && typeof kept === 'object' && kept.rooms && typeof kept.rooms === 'object' ? forgetUnread(kept, await $.clock.now()) : emptyInbox()
 }
 
 async function saveInbox($: EngineInterface, inbox: SlackInbox) {
@@ -147,11 +151,21 @@ async function pollSlack($: EngineInterface, force: boolean) {
     const afterS = kept.watermark === null ? nowS - FIRST_FILL_S : Number(kept.watermark.split('.')[0])
     const got = await callSlack($, server, inboxCall(me, afterS), 'results')
     if (!got.ok) return void (await put({ status: 'failed', server, error: got.error }))
+    const found = parseSearch(got.text)
+    // 휴대폰 같은 데서 답장한 방은 읽은 방이다. 지울 안 읽음이 있을 만할 때만 한 번 더 묻고, 실패해도 받은 글은 넣는다.
+    const isBack = wasAway(kept, now)
+    const waiting = Object.values(kept.rooms).filter(room => room.unread > 0 || room.isAway)
+    // 검색은 워터마크의 글을 늘 다시 돌려주므로(after 는 그 초를 포함) 그보다 새 글이 있을 때만
+    const { watermark } = kept
+    const isAsking = watermark !== null && (isBack || found.some(message => tsCompare(message.ts, watermark) > 0) || waiting.some(room => room.unread > 0))
+    const sinceS = Math.min(afterS, ...waiting.map(room => Number(room.lastTs.split('.')[0])))
+    const mine = isAsking ? await callSlack($, server, repliesCall(me, sinceS), 'results') : null
     // 그사이 다른 세션·패널이 방을 닫았을 수 있어 넣기 바로 앞에서 다시 읽는다
     const latest = await readInbox($)
-    const merged = mergeInbox(latest, parseSearch(got.text), me, nowS)
+    // 다시 지켜보기 시작한 세션의 첫 확인은 켜지고 1분 뒤라, 마지막 1분에 온 글은 지켜보는 동안 온 것이다
+    const merged = mergeInbox(latest, [...found, ...(mine?.ok ? parseSearch(mine.text) : [])], me, nowS, isBack ? nowS - SLACK_POLL_MS / 1000 : 0)
     const fresh = merged.fresh.filter(message => latest.notified === null || tsCompare(message.ts, latest.notified) > 0)
-    const inbox: SlackInbox = { ...merged.inbox, notified: fresh.length > 0 ? fresh[fresh.length - 1]!.ts : (latest.notified ?? merged.inbox.watermark) }
+    const inbox: SlackInbox = { ...merged.inbox, notified: fresh.length > 0 ? fresh[fresh.length - 1]!.ts : (latest.notified ?? merged.inbox.watermark), checkedAt: now }
     await $.store.set('slackInbox', inbox)
     await put({ status: 'ok', server }, inbox)
     if (!slackNotify) return
@@ -505,8 +519,8 @@ export const register: Register = (on, options) => {
         <Box key={`slack-row-${item.id}`} columnGap={1}>
           {rowButton(
             els,
-            { key: `slack-room-${item.id}`, dimColor: item.unread === 0, onPress: () => void (server && openSlackRoom($, server, item.id, item.lastThread ?? null)) },
-            `${item.unread > 0 ? '●' : ' '} ${clip(item.title, nameRoom)}`,
+            { key: `slack-room-${item.id}`, dimColor: item.unread === 0 && !item.isAway, onPress: () => void (server && openSlackRoom($, server, item.id, item.lastThread ?? null)) },
+            `${item.unread > 0 ? '●' : item.isAway ? '○' : ' '} ${clip(item.title, nameRoom)}`,
             <Text color={COLORS.muted}>{`  ${clip(`${lead}${item.preview}`, room)}`}</Text>,
             <Text color={COLORS.muted}>{` ${age}`}</Text>,
           )}

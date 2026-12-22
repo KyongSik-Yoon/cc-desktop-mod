@@ -21,6 +21,9 @@ export const FIRST_FILL_S = 3 * 24 * 60 * 60
 export const HISTORY_LIMIT = 30
 // 다른 세션이 이만큼 받은 편지를 읽지 않았으면 이 세션이 넘겨받는다
 export const LEASE_MS = 3 * 60 * 1000
+// Slack 을 이만큼 읽지 못했으면 지켜보지 않은 것으로 본다. 맡은 세션이 꺼져 다른 세션이 넘겨받는 데 걸리는 시간(LEASE_MS 와
+// 1분 확인)보다 길어야 한다.
+export const AWAY_MS = LEASE_MS + 2 * 60 * 1000
 
 // 검색 도구가 있는 서버. 나머지 도구를 deny 규칙으로 막았으면(도구가 목록에서 빠진다) 그 호출만 실패로 보인다.
 export function findSlackServer(names: readonly string[]): SlackServer | null {
@@ -50,6 +53,12 @@ export function inboxCall(me: string, afterS: number): SlackCall {
       include_context: false,
     },
   }
+}
+
+// 내가 DM·그룹 DM 에 쓴 글, 최근 것부터. Slack 은 읽음을 알려 주지 않으니 답장한 방을 읽은 방으로 본다.
+export function repliesCall(me: string, afterS: number): SlackCall {
+  const { tool, args } = inboxCall(me, afterS)
+  return { tool, args: { ...args, filters: `from:<@${me}>` } }
 }
 
 // 방의 최근 메시지. concise 에는 ts 가 없어 detailed 로.
@@ -370,18 +379,39 @@ export function snippet(text: string): string {
   return slackText(text).replace(/```/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200)
 }
 
-// 받은 메시지를 방에 넣는다. 워터마크보다 새 것만, 내가 보낸 것은 빼고. 닫은 방(지운 방)도 새 메시지면 다시 생긴다.
+// 한동안 지켜보지 않았으면(세션이 모두 꺼짐, 절전) 세어 둔 안 읽음을 내려놓는다: 그사이 휴대폰 같은 데서 읽었을 수 있는데
+// Slack 은 읽음을 알려 주지 않아, 그대로 두면 다시 켤 때마다 이미 읽은 것까지 쌓인다. 방에는 표시(isAway)만 남긴다.
+export function wasAway(inbox: SlackInbox, now: number): boolean {
+  return inbox.watermark !== null && now - (inbox.checkedAt ?? 0) > AWAY_MS
+}
+export function forgetUnread(inbox: SlackInbox, now: number): SlackInbox {
+  if (!wasAway(inbox, now)) return inbox
+  return { ...inbox, rooms: Object.fromEntries(Object.entries(inbox.rooms).map(([id, room]) => [id, room.unread > 0 ? { ...room, unread: 0, isAway: true } : room])) }
+}
+
+// 받은 메시지를 방에 넣는다. 워터마크보다 새 것만. 닫은 방(지운 방)도 새 메시지면 다시 생긴다.
+// 내가 쓴 글은 방을 만들지 않고, 그 방을 그때까지 읽은 것으로 한다. 이름 뒤에 [BOT] 이 붙은 글도 마찬가지다:
+// 이 패널이나 Claude 에게 시켜 커넥터로 보낸 답장에 붙는다.
 // 처음 채우기(워터마크 없음)는 알리지 않고 읽은 것으로 넣는다(Slack 의 읽음을 알 수 없어 지켜보기 전 것은 세지 않는다).
+// awayS(초) 앞의 글은 지켜보지 않은 동안 온 것: 같은 까닭으로 세지도 알리지도 않고 표시만 한다.
 // 받은 게 없으면 워터마크를 지금(nowS)으로 둬 다음부터는 알린다.
 // fresh: 알릴 메시지(오래된 것부터). 검색은 한 번에 20개라 그 사이 더 오면 오래된 것은 방에 안 들어간다.
-export function mergeInbox(inbox: SlackInbox, messages: readonly SlackMessage[], me: string, nowS: number): { inbox: SlackInbox; fresh: SlackMessage[] } {
+export function mergeInbox(inbox: SlackInbox, messages: readonly SlackMessage[], me: string, nowS: number, awayS = 0): { inbox: SlackInbox; fresh: SlackMessage[] } {
   const known = inbox.watermark
-  const added = messages
-    .filter(message => message.from.id !== me && (known === null || tsCompare(message.ts, known) > 0))
-    .sort((a, b) => tsCompare(a.ts, b.ts))
   const rooms = { ...inbox.rooms }
-  for (const message of added) {
+  let watermark = known
+  let fresh: SlackMessage[] = []
+  for (const message of [...messages].sort((a, b) => tsCompare(a.ts, b.ts))) {
     const was = rooms[message.channel]
+    if (message.from.id === me) {
+      if (was === undefined || tsCompare(message.ts, was.lastTs) <= 0) continue
+      rooms[message.channel] = { ...was, unread: 0, isAway: false, lastTs: message.ts, lastFrom: null, lastThread: message.thread, preview: snippet(message.text) }
+      fresh = fresh.filter(item => item.channel !== message.channel)
+      continue
+    }
+    if (known !== null && tsCompare(message.ts, known) <= 0) continue
+    const isAway = known !== null && Number(message.ts) < awayS
+    const isCounted = known !== null && !isAway
     const others = message.participants.filter(person => person.id !== me).map(person => person.name)
     rooms[message.channel] = {
       id: message.channel,
@@ -391,12 +421,14 @@ export function mergeInbox(inbox: SlackInbox, messages: readonly SlackMessage[],
       lastFrom: message.from.name,
       lastThread: message.thread,
       preview: snippet(message.text),
-      unread: (was?.unread ?? 0) + (known === null ? 0 : 1),
+      unread: (was?.unread ?? 0) + (isCounted ? 1 : 0),
+      isAway: isAway || (was?.isAway ?? false),
       link: message.permalink?.replace(/\/p\d+(?:\?.*)?$/, '') ?? was?.link ?? null,
     }
+    if (isCounted) fresh.push(message)
+    watermark = message.ts
   }
-  const watermark = added.length > 0 ? added[added.length - 1]!.ts : (known ?? `${nowS}.000000`)
-  return { inbox: { ...inbox, watermark, rooms }, fresh: known === null ? [] : added }
+  return { inbox: { ...inbox, watermark: watermark ?? `${nowS}.000000`, rooms }, fresh }
 }
 
 // 방을 열어 읽은 기록으로 안 읽음을 지우고, 기록의 마지막 글(내 답장이면 lastFrom 이 null)을 미리보기로.
@@ -406,7 +438,7 @@ export function readRoom(inbox: SlackInbox, channel: string, posts: readonly Sla
   if (!room) return inbox
   const last = posts[posts.length - 1]
   const isNewer = last !== undefined && tsCompare(last.ts, room.lastTs) >= 0
-  const next: SlackRoom = isNewer ? { ...room, unread: 0, lastTs: last.ts, lastFrom: last.from.id === me ? null : last.from.name, lastThread: thread, preview: snippet(slackFiles(last.text).text || last.text) } : { ...room, unread: 0 }
+  const next: SlackRoom = isNewer ? { ...room, unread: 0, isAway: false, lastTs: last.ts, lastFrom: last.from.id === me ? null : last.from.name, lastThread: thread, preview: snippet(slackFiles(last.text).text || last.text) } : { ...room, unread: 0, isAway: false }
   return { ...inbox, rooms: { ...inbox.rooms, [channel]: next } }
 }
 
