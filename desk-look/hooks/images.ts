@@ -81,6 +81,32 @@ export function graphicsOf(env: Record<string, string | undefined>, herdrGraphic
   return major > 3 || (major === 3 && minor >= 5) ? 'iterm' : null
 }
 
+const isOff = (value: string | undefined) => ['', '0', 'false', 'no', 'off'].includes((value ?? '').trim().toLowerCase())
+
+// 엔진이 자기 썸네일을 기본으로 켜지 않는 환경: 다른 제공자를 쓰거나, 기능 플래그를 받지 않게 하는 설정(2.1.354 에서 하나씩 실측).
+const NO_THUMBNAILS_BY_DEFAULT = [
+  'CLAUDE_CODE_USE_BEDROCK',
+  'CLAUDE_CODE_USE_VERTEX',
+  'CLAUDE_CODE_USE_FOUNDRY',
+  'CLAUDE_CODE_USE_ANTHROPIC_AWS',
+  'DISABLE_TELEMETRY',
+  'DO_NOT_TRACK',
+  'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC',
+  'CLAUDE_CODE_DISABLE_FEATURE_FLAGS',
+] as const
+
+// 엔진이 말풍선 아래 └ [Image #N] 줄에 썸네일을 직접 그리는 환경인지(2.1.353 Ghostty·kitty, 2.1.354 iTerm2 3.7.9).
+// 전체 화면에서만 그리므로 부르는 쪽이 isFullscreen 도 본다. 엔진은 이 판정을 mod 에 알려 주지 않아 같은 조건을 여기서 따진다.
+// WezTerm 은 CLAUDE_CODE_FORCE_TERMINAL_IMAGES 로 강제할 때만, iTerm2 는 tmux 밖에서만 그린다.
+export function engineThumbnailsOf(env: Record<string, string | undefined>, kind: Graphics): boolean {
+  if (kind === null) return false
+  if (kind === 'iterm' && (env.TMUX || !versionAtLeast(env.TERM_PROGRAM_VERSION ?? '', [3, 7, 9]))) return false
+  if (kind === 'kitty' && (env.TERM_PROGRAM ?? '').toLowerCase() === 'wezterm' && isOff(env.CLAUDE_CODE_FORCE_TERMINAL_IMAGES)) return false
+  const setting = env.CLAUDE_CODE_IMAGE_THUMBNAILS
+  if (setting) return !isOff(setting)
+  return NO_THUMBNAILS_BY_DEFAULT.every(name => isOff(env[name]))
+}
+
 export type Corner = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right'
 
 // 여러 줄 말풍선의 모서리 한 칸 그림(RGBA). 칸 너비를 반지름으로 바깥 모서리를 둥글게 비우고 나머지는

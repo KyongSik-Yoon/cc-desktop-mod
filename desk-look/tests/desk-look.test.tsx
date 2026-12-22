@@ -799,7 +799,7 @@ describe('v3: 테마 면과 도구 묶음', () => {
   })
 })
 
-import { CORNER_SIZE, bytesOf, cornerPixels, graphicsOf, herdrGraphicsOn, imageNumber, pngSize, thumbnailSize, tmuxGraphicsOf } from '../hooks/images'
+import { CORNER_SIZE, bytesOf, cornerPixels, engineThumbnailsOf, graphicsOf, herdrGraphicsOn, imageNumber, pngSize, thumbnailSize, tmuxGraphicsOf } from '../hooks/images'
 import { renderDiagram } from '../hooks/diagram'
 
 test('붙여 넣은 이미지 목록과 썸네일 크기', KO, async () => {
@@ -854,6 +854,27 @@ test('그래픽 지원 판정과 그림 못 그릴 때 [Image #N] 지우기', KO
   expect(drawn).not.toContain('[Image #13]')
   expect(drawn).toContain('이건 여전히 어색')
   await bubble.unmount()
+})
+
+test('엔진이 썸네일을 직접 그리는 환경 판정(2.1.354 실측)', KO, async () => {
+  const ghostty = { TERM: 'xterm-ghostty', TERM_PROGRAM: 'ghostty' }
+  expect(engineThumbnailsOf(ghostty, 'kitty')).toBe(true)
+  expect(engineThumbnailsOf({ TERM: 'tmux-256color', TMUX: '/tmp/tmux' }, 'kitty-bytes')).toBe(true)
+  expect(engineThumbnailsOf({}, null)).toBe(false)
+  // iTerm2 는 3.7.9 부터, tmux 밖에서만
+  expect(engineThumbnailsOf({ TERM_PROGRAM: 'iTerm.app', TERM_PROGRAM_VERSION: '3.7.9' }, 'iterm')).toBe(true)
+  expect(engineThumbnailsOf({ TERM_PROGRAM: 'iTerm.app', TERM_PROGRAM_VERSION: '3.7.8' }, 'iterm')).toBe(false)
+  expect(engineThumbnailsOf({ TERM_PROGRAM: 'tmux', TERM_PROGRAM_VERSION: '3.7.9', TMUX: '/tmp/tmux' }, 'iterm')).toBe(false)
+  // WezTerm 은 그림을 강제할 때만
+  expect(engineThumbnailsOf({ TERM_PROGRAM: 'WezTerm' }, 'kitty')).toBe(false)
+  expect(engineThumbnailsOf({ TERM_PROGRAM: 'WezTerm', CLAUDE_CODE_FORCE_TERMINAL_IMAGES: '1' }, 'kitty')).toBe(true)
+  // 다른 제공자나 기능 플래그를 끈 환경은 기본이 꺼짐이고, CLAUDE_CODE_IMAGE_THUMBNAILS 가 어느 쪽이든 이긴다
+  for (const name of ['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'DISABLE_TELEMETRY', 'DO_NOT_TRACK', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC']) {
+    expect(engineThumbnailsOf({ ...ghostty, [name]: '1' }, 'kitty')).toBe(false)
+    expect(engineThumbnailsOf({ ...ghostty, [name]: '1', CLAUDE_CODE_IMAGE_THUMBNAILS: '1' }, 'kitty')).toBe(true)
+  }
+  expect(engineThumbnailsOf({ ...ghostty, CLAUDE_CODE_IMAGE_THUMBNAILS: '0' }, 'kitty')).toBe(false)
+  expect(engineThumbnailsOf({ ...ghostty, CLAUDE_CODE_IMAGE_THUMBNAILS: 'false' }, 'kitty')).toBe(false)
 })
 
 test('iTerm2 3.5 전체 화면: 모서리는 rgba, 썸네일은 PNG 바이트로 그리고 기본 화면에서는 글자로 둔다', KO, async ($, on) => {
@@ -984,7 +1005,8 @@ test('herdr 원격 클라이언트가 붙은 동안만 말풍선을 그림 없�
   await $.turn.start({ text: '다음', turnId: 't2' } as never)
   await wait(50)
   expect(asked).toHaveLength(1)
-  // 원격이 떨어져 연결이 바뀐 뒤 다음 프롬프트에서 다시 보고, 그려 둔 말풍선도 둥근 그림 모서리와 썸네일로 다시 그린다
+  // 원격이 떨어져 연결이 바뀐 뒤 다음 프롬프트에서 다시 보고, 그려 둔 말풍선도 둥근 그림 모서리로 다시 그린다.
+  // 전체 화면의 썸네일은 엔진이 └ [Image #N] 줄에 그리므로 여기서는 그리지 않는다
   bridge = false
   await $.turn.start({ text: '그다음', turnId: 't3' } as never)
   for (let tries = 0; tries < 50 && !drawn.includes('"rgba"'); tries++) {
@@ -993,9 +1015,22 @@ test('herdr 원격 클라이언트가 붙은 동안만 말풍선을 그림 없�
   }
   expect(asked).toHaveLength(2)
   expect(drawn).toContain('"rgba"')
-  expect(drawn).toContain('"file"')
+  expect(drawn).not.toContain('"file"')
+  expect(drawn).not.toContain('Image #3')
   expect(drawn).not.toContain('\u{1FB41}')
   await bubble.unmount()
+  // 기본(main screen) 화면에서는 엔진이 그리지 않으므로 말풍선 위에 그린다
+  const main = await $.ui.mount({
+    plugin: 'desk-look',
+    surface: 'terminal',
+    component: 'UserMessage',
+    viewport: { ...VIEWPORT, isFullscreen: false },
+    props: { text: '[Image #3] 1\n2\n3', origin: { kind: 'composer' }, isExpanded: false },
+  } as never)
+  const plain = JSON.stringify(await main.drawn())
+  expect(plain).toContain('"file"')
+  expect(plain).toContain('"alt":"[Image #3]"')
+  await main.unmount()
 })
 
 // 바탕 면(말풍선·아래턱·코드·패널·diff)은 호스트 omarchy 파일에서 나온다. 보는 터미널이 그 파일과 다르다고 알 수 있으면 끄고 엔진 기본 그림으로 둔다.
