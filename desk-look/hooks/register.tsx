@@ -224,11 +224,11 @@ const CONTEXT_COMPACTIONS = 50
 let contextPoints: ContextPoint[] = []
 let contextCompactions: ContextCompaction[] = []
 let predicted: PredictedCall[] = []
-// 마지막으로 계산한 도구 묶음(기록 + 예측)과, 행마다·편집 목록에 마지막으로 쓴 값(JSON). 같은 값은 다시 쓰지 않고,
+// 마지막으로 계산한 도구 묶음(기록 + 예측)과, 행마다·편집 목록에 마지막으로 쓴 값. 같은 값은 다시 쓰지 않고,
 // 비교하려고 상태를 다시 읽지도 않는다. 세션을 바꾸면 엔진이 상태를 비우니 refreshSessionState 가 함께 비운다.
 let currentRuns: Runs = EMPTY_RUNS
-const writtenRows = new Map<string, string>()
-let writtenEdits: string | null = null
+const writtenRows = new Map<string, RunRow>()
+let writtenEdits: SessionEdit[] | null = null
 let refreshSeq = 0
 // 메인 턴 동안은 기록 전체를 다시 읽지 않는다(긴 세션에서 한 번에 명령어 9,000만 개, 호출 하나에 두 번이었다).
 // 스트림이 예측한 호출에 기록의 입력과 tool.call 의 결과를 붙이고, 설명 글은 붙는 메시지로 더한다. 턴 끝에 기록으로 다시 맞춘다.
@@ -1036,30 +1036,44 @@ function prChip(els: Els, $: EngineInterface, state: PrState | null) {
 // 마지막으로 읽은 git 출력과 그것을 적은 일. Bash 를 부를 때마다 다시 읽는데 대부분 바뀐 것이 없다: 같으면 다시 나누지도
 // 적지도 않는다(12번 부르는 턴에서, 400KB diff 를 나누고 적고 다시 그리는 일이 desk-look 몫의 3/4 이었다).
 let diffRead: { raw: unknown[]; written: Promise<boolean> } | null = null
+// 새로 만든 파일마다 마지막으로 읽은 diff 와 그때의 크기·고친 시각(모르면 null).
+let freshRead = new Map<string, { stamp: string | null; stdout: string }>()
 
 async function refreshDiff($: EngineInterface) {
-  const inside = await $.process.run(['git', 'rev-parse', '--is-inside-work-tree'], { timeoutMs: 5000 })
-  if (inside.exitCode !== 0) {
+  // 셋을 한 번에 묻는다(줄마다 하나). 첫 커밋 전이면 HEAD 를 몰라 실패로 끝나지만 앞의 두 줄은 나온다.
+  const where = await $.process.run(['git', 'rev-parse', '--is-inside-work-tree', '--show-toplevel', '--abbrev-ref', 'HEAD'], { timeoutMs: 5000 })
+  const [inside, root = '', head = ''] = where.stdout.split('\n')
+  if (inside !== 'true') {
     diffRead = null
     const cwd = await $.session.cwd()
     await update($, repo, () => ({ name: cwd.split('/').pop() ?? cwd, branch: null, isRepo: false }))
     await update($, diff, () => [])
     return
   }
-  const [top, branch, tracked, untracked] = await Promise.all([
-    $.process.run(['git', 'rev-parse', '--show-toplevel'], { timeoutMs: 5000 }),
-    $.process.run(['git', 'rev-parse', '--abbrev-ref', 'HEAD'], { timeoutMs: 5000 }),
+  const branch = where.exitCode === 0 ? head : null
+  const [tracked, untracked] = await Promise.all([
     $.process.run(['git', 'diff', 'HEAD', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/'], { timeoutMs: 5000 }).then(ran => (ran.exitCode === 0 ? ran : $.process.run(['git', 'diff', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/'], { timeoutMs: 5000 }))),
     $.process.run(['git', 'ls-files', '--others', '--exclude-standard'], { timeoutMs: 5000 }),
   ])
   // 새로 만든 파일은 `git diff HEAD` 에 안 잡힌다. 데스크톱처럼 보이도록 최대 20개까지 붙인다.
   const fresh = untracked.stdout.split('\n').filter(Boolean).slice(0, 20)
-  const freshDiffs = await Promise.all(fresh.map(path => $.process.run(['git', 'diff', '--no-index', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '--', '/dev/null', path], { timeoutMs: 5000 })))
+  // 크기와 고친 시각이 그대로인 파일은 지난번 것을 쓴다: 파일마다 git 을 하나씩 띄우는 일이 여기서 가장 많았다.
+  const cwd = fresh.length > 0 ? await $.session.cwd() : ''
+  const freshDiffs = await Promise.all(
+    fresh.map(async path => {
+      const at = `${cwd}/${path}`
+      const stamp = await $.fs.stat(at).then(file => (file.isLink ? null : `${file.size}:${file.mtimeMs}`), () => null)
+      const known = freshRead.get(at)
+      if (stamp !== null && known?.stamp === stamp) return { at, ...known }
+      const ran = await $.process.run(['git', 'diff', '--no-index', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '--', '/dev/null', path], { timeoutMs: 5000 })
+      return { at, stamp, stdout: ran.stdout }
+    }),
+  )
+  freshRead = new Map(freshDiffs.map(({ at, stamp, stdout }) => [at, { stamp, stdout }]))
   // 이 세션이 고친 저장소 안 파일 중 git 이 무시하는 것은 git diff·ls-files 어디에도 안 잡힌다. 세션 기록으로 보이게 골라 둔다.
-  const root = top.stdout.trim()
   const inRepo = root ? (await read($, sessionEdits)).map(edit => edit.path).filter(path => path.startsWith(`${root}/`)) : []
   const ignored = inRepo.length ? (await $.process.run(['git', 'check-ignore', '--stdin'], { timeoutMs: 5000, stdin: `${inRepo.join('\n')}\n` })).stdout.split('\n').filter(Boolean) : []
-  const raw = [root, branch.exitCode, branch.stdout, tracked.stdout, freshDiffs.map(ran => ran.stdout), ignored]
+  const raw = [root, branch, tracked.stdout, freshDiffs.map(ran => ran.stdout), ignored]
   // 같은 것을 적는 중이면 기다린다: 부른 쪽이 곧 읽는다. 그 쓰기가 실패했으면(버려진 훅) 여기서 다시 적는다.
   if (diffRead && sameValue(diffRead.raw, raw) && (await diffRead.written)) return
   const files = [
@@ -1069,7 +1083,7 @@ async function refreshDiff($: EngineInterface) {
   const writing = (async () => {
     await update($, repo, () => ({
       name: root.split('/').pop() ?? '',
-      branch: branch.exitCode === 0 ? branch.stdout.trim() : null,
+      branch,
       isRepo: true,
       root: root || undefined,
       ignored,
@@ -2307,7 +2321,7 @@ async function patchRuns($: EngineInterface, patches: ReadonlyArray<readonly [st
     if (patched === null) return false
     next = patched
   }
-  if (patches.length > 0) await writeRuns($, next)
+  if (patches.length > 0) await writeRuns($, next, new Set(patches.map(([id]) => next.firstOf[id] ?? id)))
   return true
 }
 
@@ -2327,19 +2341,20 @@ async function foldAppended($: EngineInterface, message: { type: string; content
 }
 
 // 바뀐 행 몫만 쓴다: 그 몫을 읽어 그린 행만 다시 그려진다. 편집 목록은 편집 호출이 든 묶음이 바뀔 때만 다시 모은다.
-async function writeRuns($: EngineInterface, next: Runs) {
+// heads 를 주면 그 묶음들만 본다(호출 하나를 고친 때): 긴 대화에서는 도구를 부를 때마다 지난 묶음 수백 개를 다시 견주게 된다.
+async function writeRuns($: EngineInterface, next: Runs, heads?: ReadonlySet<string>) {
   currentRuns = next
-  const rows = rowsOf(next)
+  const rows: Map<string, RunRow> = heads ? new Map([...heads].map(id => [id, { first: id, calls: next.calls[id] ?? [] }])) : rowsOf(next)
   const writes: Promise<unknown>[] = []
   let editsChanged = writtenEdits === null
   for (const [id, row] of rows) {
-    const json = JSON.stringify(row)
-    if (writtenRows.get(id) === json) continue
-    writtenRows.set(id, json)
+    // 고치지 않은 묶음은 호출 배열이 그대로라 === 로 끝난다.
+    if (sameValue(writtenRows.get(id), row)) continue
+    writtenRows.set(id, row)
     if (row.calls?.some(call => FILE_EDITING.has(call.tool))) editsChanged = true
     writes.push($.state.set({ plugin: 'desk-look', key: 'runRow', id }, row).catch(() => writtenRows.delete(id)))
   }
-  for (const id of [...writtenRows.keys()]) {
+  for (const id of heads ? [] : [...writtenRows.keys()]) {
     if (rows.has(id)) continue
     writtenRows.delete(id)
     editsChanged = true
@@ -2347,9 +2362,8 @@ async function writeRuns($: EngineInterface, next: Runs) {
   }
   if (editsChanged) {
     const edits = sessionEditsOf(next)
-    const json = JSON.stringify(edits)
-    if (json !== writtenEdits) {
-      writtenEdits = json
+    if (!sameValue(writtenEdits, edits)) {
+      writtenEdits = edits
       writes.push(update($, sessionEdits, () => edits))
     }
   }
@@ -4693,33 +4707,14 @@ export const register: Register = (on, options) => {
       return next(e)
     }
     const below = await next(e)
-    const [info, list, state, agentRecords, startedAt, doneAt, planUp] = await Promise.all([
-      read($, repo),
-      read($, tasks),
-      read($, turnActivity),
-      read($, agents),
-      read($, turnStartedAt),
-      read($, bandDoneAt),
-      read($, planAsking),
-    ])
+    const [info, startedAt, planUp] = await Promise.all([read($, repo), read($, turnStartedAt), read($, planAsking)])
     // desk-plan 의 계획 카드가 떠 있으면 그 카드가 띠를 차지한다(AbovePromptList 훅이 desk-plan 줄만 남긴다).
     if (planUp !== null) return below
     const els = $.ui.resolve(e)
     // 턴 동안 진행 띠는 스피너가 그린다. 턴 밖에서는 끝난 띠를 남겨 둔 동안(bandAfterTurn) 그 단계 줄을, 아니면 남은 할 일이 있을 때만
-    // 단계 줄을(시간 없이) 여기에.
-    const plan =
-      startedAt === null
-        ? activityBand(els, {
-            list,
-            state,
-            agents: agentRecords,
-            turnStartedAt: null,
-            now: 0,
-            columns: e.props.bodyColumns,
-            onOpen: () => void openActivity($),
-            ...(doneAt !== null ? { onClose: () => void update($, bandDoneAt, () => null) } : {}),
-          })
-        : null
+    // 단계 줄을(시간 없이) 여기에. 턴 동안은 할 일·지금 하는 일을 읽지 않는다: 읽은 값이 바뀌면 다시 그려져, 도구를 부를
+    // 때마다 쓰지도 않는 값 때문에 띠 전체(엔진과 다른 플러그인의 줄까지)를 서너 번씩 다시 그렸다.
+    const plan = startedAt === null ? await restBand($, els, e.props.bodyColumns) : null
     askBand = e.requestId
     const asked = await askCard($, els, e.props.bodyColumns, e.props.maxRows)
     const meter = contextMeter(els, $, await read($, usage), chipMode)
@@ -6393,6 +6388,21 @@ function registerAsk(on: Parameters<Register>[0], notify: boolean) {
       case 'cancel':
         return { deny: 'The question was cancelled before the user answered.' }
     }
+  })
+}
+
+// 턴 밖에서 입력창 위에 두는 단계 줄.
+async function restBand($: EngineInterface, els: Els, columns: number) {
+  const [list, state, agentRecords, doneAt] = await Promise.all([read($, tasks), read($, turnActivity), read($, agents), read($, bandDoneAt)])
+  return activityBand(els, {
+    list,
+    state,
+    agents: agentRecords,
+    turnStartedAt: null,
+    now: 0,
+    columns,
+    onOpen: () => void openActivity($),
+    ...(doneAt !== null ? { onClose: () => void update($, bandDoneAt, () => null) } : {}),
   })
 }
 
