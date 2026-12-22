@@ -376,7 +376,7 @@ export type MarkdownOptions = { onCopy?: (source: string, press: UiPressArgument
 
 // 그려진 문서에 줄 댓글: 덩어리마다 왼쪽 여백(NOTE_GUTTER 칸)에 mark 를(고른 것이 아니면 포인터를 올린 동안만), 덩어리 바로 밑에 below 의 행들을 문서 폭으로 둔다.
 // lines 는 문서 원문의 줄 범위, width 는 문서가 실제로 받는 폭. below 가 있는 덩어리는 창 밖이어도 그린다(쓰던 입력칸이 사라지지 않게).
-export const NOTE_GUTTER = 2
+export const NOTE_GUTTER = 3
 export type MarkdownNotes = { width: number; mark: (lines: Lines) => { node: JSX.Element; isPicked: boolean }; below: (lines: Lines) => { height: number; node: JSX.Element }[]; view?: MarkdownView }
 
 // 보이는 곳만 그리기: 엔진은 휠 한 칸마다 트리를 통째로 다시 받아 재고 그려서, 긴 문서는 줄 수만큼 비용이 는다.

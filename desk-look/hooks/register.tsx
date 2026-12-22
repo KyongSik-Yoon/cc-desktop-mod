@@ -3141,9 +3141,10 @@ function previewNotes($: EngineInterface, els: Els, file: PreviewFile, text: str
         const before = await read($, commentDraft)
         await pickRange($, before, pressBlock(before, { patch: key, path: file.path, scope: 'document' }, lines))
       }
+      // 앞뒤로 한 칸씩: 포인터를 올려 뒤집힌 바탕 가운데에 ✎ 가 온다.
       const node = (
-        <Button key={`note-${lines[0]}`} plain dimColor={!isPicked} label="✎ " onPress={() => void press().catch(() => undefined)}>
-          {isPicked ? <Text color={COLORS.link}>✎ </Text> : '✎ '}
+        <Button key={`note-${lines[0]}`} plain dimColor={!isPicked} label=" ✎ " onPress={() => void press().catch(() => undefined)}>
+          {isPicked ? <Text color={COLORS.link}> ✎ </Text> : ' ✎ '}
         </Button>
       )
       return { node, isPicked }
