@@ -3775,10 +3775,10 @@ test('저장소 안이지만 git 이 무시하는 파일도 카드에서 누르�
   const asked: string[][] = []
   on('process.run', (($: unknown, e: { argv: string[]; init?: { stdin?: string } }) => {
     if (e.argv[1] !== 'check-ignore') return gitStub($, e)
-    // 경로는 stdin 으로 한 줄에 하나
-    const paths = (e.init?.stdin ?? '').split('\n').filter(Boolean)
+    // 경로는 stdin 으로 NUL 로 나눠(-z): 줄로 받으면 한글 이름이 감싸여 온다
+    const paths = (e.init?.stdin ?? '').split('\0').filter(Boolean)
     asked.push(paths)
-    const stdout = paths.includes(path) ? `${path}\n` : ''
+    const stdout = paths.includes(path) ? `${path}\0` : ''
     return { value: { exitCode: stdout ? 0 : 1, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   }) as never)
   on('ui.open', () => ({ value: { isPlaced: true } }))
@@ -5947,6 +5947,19 @@ describe('데스크톱 모양 diff', () => {
     expect(keptTree('p2', [1], build, () => false)).not.toBe(aborted)
   })
 
+  test('git 이 감싸 적은 이름(한글·따옴표·탭)을 원래대로 읽는다', KO, () => {
+    const file = (header: string) => parseDiff(`diff --git ${header}\nindex 1..2 100644\n@@ -1 +1,2 @@\n a\n+b\n`)[0]?.path
+    // git 이 실제로 적는 글자 그대로
+    expect(file('"a/\\355\\225\\234\\352\\270\\200.txt" "b/\\355\\225\\234\\352\\270\\200.txt"')).toBe('한글.txt')
+    // 이름을 바꾼 파일은 한쪽만 감싸인다
+    expect(file('a/a.txt "b/docs/\\352\\260\\200 \\"\\353\\202\\230\\".txt"')).toBe('docs/가 "나".txt')
+    expect(file('"a/\\352\\260\\200.txt" b/a.txt')).toBe('a.txt')
+    expect(file('"a/t\\tb\\\\.txt" "b/t\\tb\\\\.txt"')).toBe('t\tb\\.txt')
+    // core.quotePath=false 면 한글은 그대로 오고, 보통 이름은 감싸지 않는다
+    expect(file('"a/한\\".txt" "b/한\\".txt"')).toBe('한".txt')
+    expect(file('a/my file.txt b/my file.txt')).toBe('my file.txt')
+  })
+
   test('git 은 한 번에 묻고, 새 파일 diff 는 그 파일이 바뀌었을 때만 다시 읽는다. 첫 커밋 전·저장소 밖도 가린다', KO, async ($, on) => {
     let where = { exitCode: 0, stdout: 'true\n/repo\nmain\n' }
     const stats: Record<string, { size: number; mtimeMs: number; isLink: boolean }> = { '/repo/sub/a.txt': { size: 1, mtimeMs: 1, isLink: false }, '/repo/sub/b.txt': { size: 1, mtimeMs: 1, isLink: false }, '/repo/sub/link': { size: 1, mtimeMs: 1, isLink: true } }
@@ -5958,7 +5971,7 @@ describe('데스크톱 모양 diff', () => {
     })
     on('process.run', (($: unknown, e: { argv: string[] }) => {
       ran.push(e.argv)
-      const out = e.argv[1] === 'rev-parse' ? where : { exitCode: 0, stdout: e.argv[1] === 'ls-files' ? 'a.txt\nb.txt\nlink\n' : e.argv.includes('--no-index') ? `diff --git a/${e.argv.at(-1)} b/${e.argv.at(-1)}\nnew file mode 100644\n--- /dev/null\n+++ b/${e.argv.at(-1)}\n@@ -0,0 +1 @@\n+x\n` : '' }
+      const out = e.argv[1] === 'rev-parse' ? where : { exitCode: 0, stdout: e.argv[1] === 'ls-files' ? 'a.txt\0b.txt\0link\0' : e.argv.includes('--no-index') ? `diff --git a/${e.argv.at(-1)} b/${e.argv.at(-1)}\nnew file mode 100644\n--- /dev/null\n+++ b/${e.argv.at(-1)}\n@@ -0,0 +1 @@\n+x\n` : '' }
       return { value: { ...out, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     }) as never)
     on('fs.stat', (($: unknown, e: { path: string }) => {

@@ -659,13 +659,27 @@ const PATCH_MAX = 200_000
 // atom 하나에 넣는 diff 내용의 합계. 4 MiB 에서 경로·커밋 목록 몫을 남긴다.
 const PATCHES_MAX = 3_000_000
 
+// git 은 한글처럼 아스키가 아닌 글자나 따옴표·탭이 든 이름을 "b/\355\225\234.txt" 처럼 감싸 적는다(core.quotePath). 원래 이름으로 푼다.
+const PATH_ESCAPES: Record<string, number> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13 }
+export function unquotePath(text: string): string {
+  if (!/^".*"$/.test(text)) return text
+  const bytes: number[] = []
+  for (const [part, octal, letter] of text.slice(1, -1).matchAll(/\\([0-7]{3})|\\(.)|[^\\]+/g)) {
+    if (octal) bytes.push(parseInt(octal, 8))
+    else if (letter) bytes.push(PATH_ESCAPES[letter] ?? letter.charCodeAt(0))
+    else bytes.push(...new TextEncoder().encode(part))
+  }
+  return new TextDecoder().decode(new Uint8Array(bytes))
+}
+
 // `git diff` 출력을 파일 단위로 나눈다. Code format: 'diff' 는 @@ 헌크부터 받는다.
 export function parseDiff(text: string, isNew = false): FileDiff[] {
   const files: FileDiff[] = []
   for (const chunk of text.split(/^diff --git /m).slice(1)) {
     const lines = chunk.split('\n')
     const header = lines[0] ?? ''
-    const path = header.replace(/^a\/.* b\/(.*)$/, '$1')
+    const target = /^(?:a\/.*|"a\/.*") (b\/.*|"b\/.*")$/.exec(header)?.[1]
+    const path = target === undefined ? header : unquotePath(target).slice(2)
     const firstHunk = lines.findIndex(line => line.startsWith('@@'))
     const hunks = firstHunk === -1 ? [] : lines.slice(firstHunk)
     const patch = hunks.join('\n').trimEnd()
@@ -1051,10 +1065,11 @@ async function refreshDiff($: EngineInterface) {
   const branch = where.exitCode === 0 ? head : null
   const [tracked, untracked] = await Promise.all([
     $.process.run(['git', 'diff', 'HEAD', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/'], { timeoutMs: 5000 }).then(ran => (ran.exitCode === 0 ? ran : $.process.run(['git', 'diff', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/'], { timeoutMs: 5000 }))),
-    $.process.run(['git', 'ls-files', '--others', '--exclude-standard'], { timeoutMs: 5000 }),
+    $.process.run(['git', 'ls-files', '-z', '--others', '--exclude-standard'], { timeoutMs: 5000 }),
   ])
   // 새로 만든 파일은 `git diff HEAD` 에 안 잡힌다. 데스크톱처럼 보이도록 최대 20개까지 붙인다.
-  const fresh = untracked.stdout.split('\n').filter(Boolean).slice(0, 20)
+  // 이름은 -z 로 받는다: 줄로 받으면 한글 이름이 "\355…" 로 감싸여 와서 그 파일을 못 찾는다.
+  const fresh = untracked.stdout.split('\0').filter(Boolean).slice(0, 20)
   // 크기와 고친 시각이 그대로인 파일은 지난번 것을 쓴다: 파일마다 git 을 하나씩 띄우는 일이 여기서 가장 많았다.
   const cwd = fresh.length > 0 ? await $.session.cwd() : ''
   const freshDiffs = await Promise.all(
@@ -1070,7 +1085,7 @@ async function refreshDiff($: EngineInterface) {
   freshRead = new Map(freshDiffs.map(({ at, stamp, stdout }) => [at, { stamp, stdout }]))
   // 이 세션이 고친 저장소 안 파일 중 git 이 무시하는 것은 git diff·ls-files 어디에도 안 잡힌다. 세션 기록으로 보이게 골라 둔다.
   const inRepo = root ? (await read($, sessionEdits)).map(edit => edit.path).filter(path => path.startsWith(`${root}/`)) : []
-  const ignored = inRepo.length ? (await $.process.run(['git', 'check-ignore', '--stdin'], { timeoutMs: 5000, stdin: `${inRepo.join('\n')}\n` })).stdout.split('\n').filter(Boolean) : []
+  const ignored = inRepo.length ? (await $.process.run(['git', 'check-ignore', '-z', '--stdin'], { timeoutMs: 5000, stdin: `${inRepo.join('\0')}\0` })).stdout.split('\0').filter(Boolean) : []
   const raw = [root, branch, tracked.stdout, freshDiffs.map(ran => ran.stdout), ignored]
   // 같은 것을 적는 중이면 기다린다: 부른 쪽이 곧 읽는다. 그 쓰기가 실패했으면(버려진 훅) 여기서 다시 적는다.
   if (diffRead && sameValue(diffRead.raw, raw) && (await diffRead.written)) return
