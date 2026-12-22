@@ -6,7 +6,7 @@ import { CORNER_SIZE, IMAGE_TOKEN, TMUX_GRAPHICS_FORMAT, bytesOf, cornerPixels, 
 import { cellWidth, codeSource, parseBlocks, renderMarkdown, noteLines, NOTE_GUTTER, type MarkdownNotes, type MarkdownView } from './markdown'
 import { blockHeight, blocksCutAt, diffBlock, diffBlocks, diffPalette, diffRows, gutterWidth, isTruecolor, openGaps, parseHunks, patchBlocks, untab, windowPlan, wrapRoom, wrappedHeights } from './diffview'
 import type { DiffBlock, DiffLine, DiffPalette, DiffRow, Gap } from './diffview'
-import { commentContext, draftKey, isStale, lineRef, linesIn, pressBlock, pressLine, rangeLabel, rangeOf, rowOf } from './comments'
+import { commentContext, draftKey, isStale, lineRef, linesIn, pressBlock, pressLine, rangeLabel, rangeOf, rowOf, readSent, sentComments, type SentComment } from './comments'
 import type { LinePress } from './comments'
 import { agentOf, appendedParts, clipInput, computeRuns, isAgentTool, isPlanTool, patchCall, placeCall, planOf, rowsOf, runsFrom, settledPatch, withPredicted } from './runs'
 import type { CallPatch, PredictedCall, RunCursor } from './runs'
@@ -145,6 +145,8 @@ const pr = atom({ plugin: 'desk-look', key: 'pr' } as const, null as PrState | n
 // diff 줄 댓글: 쓰는 중인 것(고른 줄 범위)과 다음 프롬프트에 붙일 것. 쓰던 글은 draftText 에 둔다:
 // atom 에 두면 글자마다 diff 패널 전체를 다시 그린다. 패널이 다시 그려질 때 입력칸 값으로 돌려준다.
 const commentDraft = atom({ plugin: 'desk-look', key: 'commentDraft' } as const, null as CommentDraft | null)
+// 프롬프트에 실려 갔지만 그 프롬프트가 아직 대화에 붙지 않은 댓글.
+const sentWaiting: SentComment[] = []
 const lineComments = atom({ plugin: 'desk-look', key: 'lineComments' } as const, [] as LineComment[])
 let draftText = ''
 // 입력칸 키 차례: 지우기를 누르면 늘려 빈 칸을 새로 그린다.
@@ -2037,6 +2039,7 @@ async function listImages($: EngineInterface): Promise<Record<string, ImageInfo>
 
 // 세션마다 비워지는 상태를 다시 채운다: 세션이 시작될 때(플러그인을 다시 올릴 때 포함)와 창 안에서 다른 세션으로 넘어간 뒤.
 function refreshSessionState($: EngineInterface, showPr: boolean) {
+  sentWaiting.length = 0
   contextPoints = []
   contextCompactions = []
   // 세션이 바뀌면 atom 이 비워진다: 같은 diff 라도 다시 적는다.
@@ -3610,6 +3613,54 @@ function pasteChip(els: Els, $: EngineInterface, body: string, index: number, op
   )
 }
 
+// 보내지지 않은 프롬프트의 댓글을 기다리는 목록에서 뺀다.
+function dropSent(shown: SentComment[]) {
+  for (const item of shown) {
+    const at = sentWaiting.indexOf(item)
+    if (at !== -1) sentWaiting.splice(at, 1)
+  }
+}
+
+// 프롬프트와 함께 보낸 줄 댓글: 하나면 "✎ PLAN.md:7  왜?", 여럿이면 "✎ 줄 댓글 3개 ›". 한 줄에 다 안 들어가거나 여럿이면 눌러 펼친다.
+function sentCommentsRow(els: Els, $: EngineInterface, id: string, sent: SentComment[], openState: Record<string, boolean>, columns: number, edge: 'flex-start' | 'flex-end') {
+  const { Box, Text } = els
+  const key = `sent-${id}`
+  const isOpen = openState[key] ?? false
+  const width = Math.floor(columns * 0.85)
+  const only = (sent.length === 1 && sent[0]) || null
+  const body = only?.body.replace(/\s*\n\s*/g, ' ↵ ') ?? ''
+  const room = Math.max(10, width - cellWidth(only?.at ?? '') - 6)
+  const isWhole = only !== null && !only.body.includes('\n') && cellWidth(body) <= room
+  return (
+    <Box flexDirection="column" alignItems={edge}>
+      <Box columnGap={1}>
+        <Text color={COLORS.link}>✎</Text>
+        {isWhole ? (
+          <Text color={COLORS.muted}>{`${only.at}  ${body}`}</Text>
+        ) : (
+          rowButton(
+            els,
+            { key, onPress: () => toggle($, key, isOpen) },
+            only ? only.at : T.sentRow(sent.length),
+            only && !isOpen && <Text color={COLORS.muted}>{`  ${clip(body, room)}`}</Text>,
+            <Text color={COLORS.muted}>{isOpen ? ' ⌄' : ' ›'}</Text>,
+          )
+        )}
+      </Box>
+      {isOpen && !isWhole && (
+        <Box width={width} paddingX={1} borderStyle="round" borderColor={COLORS.border} flexDirection="column">
+          {sent.map(item => (
+            <Text color={COLORS.text}>
+              {!only && <Text color={COLORS.muted}>{`${item.at}  `}</Text>}
+              {item.body}
+            </Text>
+          ))}
+        </Box>
+      )}
+    </Box>
+  )
+}
+
 // 서브에이전트 카드: 데스크톱처럼 에이전트마다 한 장. 종류·설명, 끝나면 도구 수·토큰·시간·바꾼 줄.
 // 설명을 누르면 결과 글을 마크다운으로 펼친다.
 export function formatTokens(count: number): string {
@@ -4041,7 +4092,14 @@ export const register: Register = (on, options) => {
     }
     // 줄 댓글은 사람이 친 프롬프트에 보이지 않는 context 로 붙여 보내고 비운다(슬래시 명령에는 붙이지 않는다).
     const notes = !e.command && (origin === 'composer' || origin === 'bridge') ? await read($, lineComments) : []
-    const submitted = await next(notes.length > 0 ? { ...e, context: [...(e.context ?? []), commentContext(notes)] } : e)
+    // 프롬프트와 context 행은 next 가 끝나기 전에 대화에 붙을 수 있어, 그 밑에 남길 댓글은 먼저 적어 둔다(보내지지 않으면 거둔다).
+    const shown = sentComments(notes)
+    sentWaiting.push(...shown)
+    const submitted = await next(notes.length > 0 ? { ...e, context: [...(e.context ?? []), commentContext(notes)] } : e).catch(error => {
+      dropSent(shown)
+      throw error
+    })
+    if ('drop' in submitted) dropSent(shown)
     if (notes.length > 0 && !('drop' in submitted)) {
       await update($, lineComments, list => list.filter(item => !notes.some(sent => sent.id === item.id)))
       $.ui.toast(T.commentsSent(notes.length))
@@ -4054,6 +4112,14 @@ export const register: Register = (on, options) => {
   // 대화에 메시지가 붙을 때마다 도구 묶음을 다시 계산한다. 첫 행이 이 값을 읽어 다시 그려진다.
   on('session.append', async ($, e, next) => {
     const appended = await next(e)
+    // 댓글을 실은 프롬프트 바로 밑에 그 댓글을 보이는 행을 남긴다. system 행이라 모델은 읽지 않고(이미 context 로 갔다),
+    // 대화 기록에 들어 재개한 세션에도 보인다. 우리가 붙인 context 행이 붙을 때를 기준으로 한다: 턴 도중에 친 프롬프트는
+    // 제 행의 next 가 끝난 뒤에야 놓여, 프롬프트 행을 기준으로 하면 그 위에 붙는다(2.1.354 실측).
+    if (sentWaiting.length > 0 && e.agentId === undefined && e.message.name === 'hook_additional_context') {
+      const comments = sentWaiting.splice(0)
+      const text = comments.map(item => `✎ ${item.at}  ${item.body}`).join('\n')
+      void $.session.append({ message: { type: 'system', name: 'desk-look.comments', content: [{ type: 'text', text }], data: { comments } } }).catch(() => undefined)
+    }
     if (e.agentId === undefined && (e.message.type === 'assistant' || e.message.type === 'user')) {
       const message = e.message
       void (async () => {
@@ -4439,6 +4505,13 @@ export const register: Register = (on, options) => {
           ))}
       </Box>
     )
+  })
+
+  // 프롬프트에 실어 보낸 줄 댓글(session.append 에서 남긴 행). 말풍선과 같은 쪽에 붙인다.
+  on('ui.render', { plugin: 'desk-look', component: 'comments' }, async ($, e, next) => {
+    const sent = readSent((e.props as { data?: unknown }).data)
+    if (e.surface !== 'terminal' || sent.length === 0) return next(e)
+    return sentCommentsRow($.ui.resolve(e), $, e.requestId, sent, await read($, open), e.viewport?.columns ?? 80, edge)
   })
 
   // 어시스턴트 답변: 서명·불릿 없이 데스크톱 산문 스타일 마크다운.
