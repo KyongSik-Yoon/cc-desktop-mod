@@ -1,6 +1,6 @@
 {
   "name": "desk-look",
-  "version": "0.86.0",
+  "version": "0.87.0",
   "engines": {
     "claude-code": ">=2.1.354"
   },

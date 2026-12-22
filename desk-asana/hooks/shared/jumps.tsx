@@ -18,10 +18,11 @@ export type Jumps = { toEnd: string; toStart: string; scroll: (to: 'start' | 'en
 // top 은 마지막으로 그린 트리 위에 더한 줄 수(jumpsTop).
 const heights = new Map<string, { estimate: number; contentRows?: number; top?: number }>()
 
-// 각 플러그인의 ui.scroll 훅이 부른다.
-export function learnRows(requestId: string, contentRows: number) {
+// 각 플러그인의 ui.scroll 훅이 부른다. 돌려주는 값은 마지막 어림이 엔진이 잰 높이와 같았는지(그린 적이 없으면 같다고 본다).
+export function learnRows(requestId: string, contentRows: number): boolean {
   const known = heights.get(requestId)
   if (known) known.contentRows = contentRows
+  return !known || known.estimate === contentRows
 }
 
 // 버튼과 막대는 트리가 창보다 길 때만. 엔진은 트리 높이를 사람이 스크롤할 때만 알려 주므로 그리기 전에 어림한다.
@@ -131,7 +132,66 @@ function textOf(node: unknown): string {
 }
 
 function wrapped(text: string, columns: number, isWrapping: boolean): number {
-  return text.split('\n').reduce((rows, line) => rows + (isWrapping ? Math.max(1, Math.ceil(cellWidth(line) / Math.max(1, columns))) : 1), 0)
+  return text.split('\n').reduce((rows, line) => rows + (isWrapping ? wrapRows(line, Math.max(1, columns)) : 1), 0)
+}
+
+// 엔진 Code 는 낱말을 가리지 않고 칸이 차면 접는다.
+function codeRows(source: string, columns: number): number {
+  let rows = 0
+  for (const line of source.split('\n')) {
+    rows++
+    if (cellWidth(line) <= columns) continue
+    let used = 0
+    for (const ch of line) {
+      const cell = cellWidth(ch)
+      if (used + cell > columns) {
+        rows++
+        used = 0
+      }
+      used += cell
+    }
+  }
+  return rows
+}
+
+// 한 줄이 접혀 차지할 행 수: 엔진처럼 낱말 단위로 접고(빈칸은 줄 끝에 남는다), 폭보다 긴 낱말은 글자에서 자른다.
+export function wrapRows(line: string, columns: number): number {
+  if (cellWidth(line) <= columns) return 1
+  let rows = 1
+  let used = 0
+  for (const [index, word] of line.split(' ').entries()) {
+    if (index > 0) {
+      if (used >= columns) {
+        rows++
+        used = 0
+      }
+      used++
+    }
+    const width = cellWidth(word)
+    if (width > columns) {
+      // 긴 낱말은 새 줄에서 시작하는 편이 줄이 적으면 새 줄에서, 아니면 남은 칸부터 채운다.
+      const room = columns - used
+      if (Math.floor((width - 1) / columns) < 1 + Math.floor((width - room - 1) / columns)) {
+        rows++
+        used = 0
+      }
+      for (const ch of word) {
+        const cell = cellWidth(ch)
+        if (used + cell > columns) {
+          rows++
+          used = 0
+        }
+        used += cell
+      }
+      continue
+    }
+    if (used + width > columns && used > 0 && width > 0) {
+      rows++
+      used = 0
+    }
+    used += width
+  }
+  return rows
 }
 
 // 트리가 차지할 줄 수 어림(Yoga 를 흉내 낸 대강): 세로 Box 는 자식 합과 간격, 가로 Box 는 가장 높은 자식,
@@ -155,12 +215,14 @@ export function treeRows(node: unknown, columns: number): number {
     case 'Image':
       return outer + (typeof props.rows === 'number' ? props.rows : 1)
     case 'Code':
-      return outer + String(props.source ?? '').split('\n').length
+      return outer + codeRows(String(props.source ?? ''), props.wrap === 'wrap' ? Math.max(1, columns) : Infinity)
     case 'Markdown':
       return outer + wrapped(String(props.text ?? ''), columns, true)
   }
+  // 인용 테두리(quote)는 폭은 왼쪽 한 칸만, 높이는 다른 테두리처럼 위아래 한 줄씩 쓴다.
   const border = props.borderStyle ? 2 : 0
-  const inner = Math.max(1, columns - edge(props, 'padding', 'Left') - edge(props, 'padding', 'Right') - border)
+  const own = typeof props.width === 'number' ? Math.min(props.width, columns) : columns
+  const inner = Math.max(1, own - edge(props, 'padding', 'Left') - edge(props, 'padding', 'Right') - (props.borderStyle === 'quote' ? 1 : border))
   const kids = childrenOf(element).filter(child => {
     const childProps = (child as Node)?.props
     return !childProps || (childProps.display !== 'none' && childProps.position !== 'absolute')

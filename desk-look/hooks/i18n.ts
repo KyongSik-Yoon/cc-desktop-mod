@@ -25,7 +25,7 @@ const ko = {
   commentsSent: (count: number) => `줄 댓글 ${count}개를 같이 보냈어요`,
   // 미리보기 패널의 원문 줄 보기: 문서가 바뀌어 댓글이 짚은 줄 글이 달라졌을 때
   commentStale: '(줄이 바뀜)',
-  previewComment: '✎ 줄 댓글',
+  previewComment: '≡ 줄 번호로',
   previewAnswer: 'Claude 의 답변',
   answerGone: '이 답변은 오래되어 더 이상 갖고 있지 않아요',
   previewRendered: '◫ 그려진 보기',
@@ -387,7 +387,7 @@ const en: Strings = {
   inputClear: 'Clear',
   commentsSent: (count: number) => `Sent ${count} line comment${count === 1 ? '' : 's'} with it`,
   commentStale: '(line changed)',
-  previewComment: '✎ comment lines',
+  previewComment: '≡ line numbers',
   previewAnswer: "Claude's answer",
   answerGone: 'this answer is too old to be kept',
   previewRendered: '◫ rendered',

@@ -46,6 +46,13 @@ export function pressLine(draft: CommentDraft | null, at: LinePress): CommentDra
   return { ...draft, end: ref }
 }
 
+// 그려진 문서에서 덩어리의 ✎ 를 눌렀을 때: 그 덩어리의 줄 전체가 범위. 이미 고른 덩어리면 닫는다.
+export function pressBlock(draft: CommentDraft | null, at: Omit<LinePress, 'line'>, [from, to]: readonly [number, number]): CommentDraft | null {
+  const ref = (line: number): LineRef => ({ kind: ' ', oldNo: line + 1, newNo: line + 1 })
+  const next = { patch: at.patch, path: at.path, scope: at.scope, anchor: ref(from), end: ref(to) }
+  return draft && draft.patch === at.patch && isSame(draft.anchor, next.anchor) && isSame(draft.end, next.end) ? null : next
+}
+
 // 입력칸 키: 범위가 바뀌면 입력칸이 다른 자리에 새로 그려지므로 키도 바꾼다. 같은 키면 포커스가 곧 사라질
 // 옛 입력칸에 가서, 다시 그릴 때 프롬프트로 빠진다.
 const refKey = (ref: LineRef) => `${ref.kind === ' ' ? 'c' : ref.kind === '+' ? 'a' : 'd'}${ref.oldNo}.${ref.newNo}`

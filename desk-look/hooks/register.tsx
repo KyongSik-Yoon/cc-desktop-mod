@@ -3,10 +3,10 @@ import type { Chunk, Elements, EngineInterface, ModelUsage, Register, RenderSurf
 
 import type { ActivityKind, ActivityLog, ActivityState, TurnStats, AgentDetail, AgentRecord, AskQuestion, CommentDraft, LineComment, DiffFilter, DiffScope, DiffView, FileDiff, OpenedGaps, ImageInfo, PrCheck, PrInfo, PrState, PrThread, RepoInfo, RunCall, RunRow, Runs, AskState, CommitInfo, FoldedPane, Graphics, SessionEdit, SessionEntry, LiveSession, PreviewFile, Surface, TaskItem, TurnCard, TurnEdit, UsageBreakdown, UsageInfo, ContextCompaction, ContextPoint } from '../types'
 import { CORNER_SIZE, IMAGE_TOKEN, TMUX_GRAPHICS_FORMAT, bytesOf, cornerPixels, engineThumbnailsOf, graphicsOf, herdrGraphicsOn, imageNumber, pngSize, thumbnailSize, type Corner } from './images'
-import { cellWidth, codeSource, parseBlocks, renderMarkdown } from './markdown'
+import { cellWidth, codeSource, parseBlocks, renderMarkdown, noteLines, NOTE_GUTTER, type MarkdownNotes, type MarkdownView } from './markdown'
 import { blockHeight, diffBlock, diffBlocks, diffPalette, diffRows, gutterWidth, isTruecolor, openGaps, parseHunks, patchBlocks, untab, windowPlan, wrapRoom, wrappedHeights } from './diffview'
 import type { DiffBlock, DiffLine, DiffPalette, DiffRow, Gap } from './diffview'
-import { commentContext, draftKey, isStale, lineRef, linesIn, pressLine, rangeLabel, rangeOf, rowOf } from './comments'
+import { commentContext, draftKey, isStale, lineRef, linesIn, pressBlock, pressLine, rangeLabel, rangeOf, rowOf } from './comments'
 import type { LinePress } from './comments'
 import { agentOf, appendedParts, clipInput, computeRuns, isAgentTool, isPlanTool, patchCall, placeCall, planOf, rowsOf, runsFrom, settledPatch, withPredicted } from './runs'
 import type { CallPatch, PredictedCall, RunCursor } from './runs'
@@ -1525,7 +1525,10 @@ function commentScope(prefix: string, base: string | undefined): string {
 // 패널 버튼을 클릭해도 패널이 키를 갖지 않아 focus 가 거절되므로, 패널을 focus 로 다시 열어 키를 가져온다.
 async function pickLine($: EngineInterface, at: LinePress) {
   const before = await read($, commentDraft)
-  const next = pressLine(before, at)
+  await pickRange($, before, pressLine(before, at))
+}
+
+async function pickRange($: EngineInterface, before: CommentDraft | null, next: CommentDraft | null) {
   if (!next || before?.patch !== next.patch) draftText = ''
   await update($, commentDraft, () => next)
   if (!next) return
@@ -2983,7 +2986,7 @@ function slackChip(els: Els, $: EngineInterface, count: number) {
 }
 
 // 아래턱의 "✎ 2": 다음 프롬프트에 같이 갈 줄 댓글 수(데스크톱 입력창의 Comment 카드). 누르면 diff 패널,
-// 댓글이 모두 한 문서의 줄 댓글이면 그 문서를 미리보기 패널의 원문 줄 보기로.
+// 댓글이 모두 한 문서의 줄 댓글이면 그 문서를 미리보기 패널로.
 function commentsChip(els: Els, $: EngineInterface, list: LineComment[]) {
   if (list.length === 0) return null
   const { Text, Button } = els
@@ -3002,7 +3005,6 @@ function commentsChip(els: Els, $: EngineInterface, list: LineComment[]) {
 
 async function openDocComments($: EngineInterface, path: string) {
   await openPreview($, path, true)
-  await update($, previewSource, () => true)
 }
 
 // 줄 댓글 초안: 고른 범위 끝 줄 밑의 여러 줄 입력칸, 그 밑 줄에 지우기·취소(diff 패널·미리보기 패널 공용).
@@ -3052,6 +3054,56 @@ function commentNoteRow($: EngineInterface, els: Els, key: string, comment: Line
 
 // 문서를 테마를 모를 때도 그리게: 원문 줄은 안 바뀐 줄뿐이라 팔레트에서 muted(번호 색)만 쓴다.
 const plainPalette: DiffPalette = { addBg: COLORS.muted, delBg: COLORS.muted, addStrong: COLORS.muted, delStrong: COLORS.muted, addBar: COLORS.muted, delBar: COLORS.muted, muted: COLORS.muted }
+
+// 그려진 보기의 덩어리 높이 어림(markdown.tsx MarkdownView). 글·폭·바탕이 같으면 다시 그리지 않고 쓴다.
+// isExact 는 어림이 엔진이 잰 높이와 맞았는지(ui.scroll): 어긋나면 빈 상자가 진짜 덩어리로 바뀔 때 글이 튀므로 전부 그린다.
+let previewHeights = { text: '', look: '', heights: new Map<string, number>(), isExact: true }
+function heightsOf(text: string, look: string) {
+  if (previewHeights.text !== text || previewHeights.look !== look) previewHeights = { text, look, heights: new Map(), isExact: true }
+  return previewHeights
+}
+
+// 그려진 보기의 줄 댓글: 덩어리마다 왼쪽에 ✎, 고른 덩어리 밑에 입력칸, 단 댓글은 그 끝 줄이 든 덩어리 밑에.
+// 댓글은 원문 줄 보기의 것과 같다(원문 줄 범위로 적는다). 덩어리에 들지 않는 줄(빈 줄·가로줄)에 단 것은 바로 앞 덩어리 밑에 둔다.
+function previewNotes($: EngineInterface, els: Els, file: PreviewFile, text: string, draft: CommentDraft | null, comments: LineComment[], width: number, view: MarkdownView | undefined, fill?: string) {
+  const key = previewPatchKey(file.path)
+  const mine = comments.filter(comment => comment.patch === key)
+  const now = sourceLines(text)
+  const stale = mine.filter(comment => isStale(comment, now))
+  const picking = draft?.patch === key ? draft : null
+  const below = new Map<number, { height: number; node: JSX.Element }[]>()
+  let picked: [number, number] | null = null
+  if (picking || mine.length > stale.length) {
+    const spans = noteLines(text)
+    const insert = (line: number, height: number, node: JSX.Element) => {
+      const span = spans.findLast(([from]) => from <= line) ?? spans[0]
+      if (span) below.set(span[0], [...(below.get(span[0]) ?? []), { height, node }])
+    }
+    for (const comment of mine) if (!stale.includes(comment)) insert(comment.end.newNo - 1, 1, commentNoteRow($, els, `pc-${comment.id}`, comment, NOTE_GUTTER))
+    const { rows } = patchBlocks(sourcePatch(text))
+    picked = picking ? rangeOf(rows, picking.anchor, picking.end) : null
+    if (picking && picked) insert(picked[1], DRAFT_ROWS, commentDraftRow($, els, 'pc-draft', picking, linesIn(rows, picked), NOTE_GUTTER, fill))
+  }
+  const { Text, Button } = els
+  const notes: MarkdownNotes = {
+    width,
+    ...(view ? { view } : {}),
+    below: ([from]) => below.get(from) ?? [],
+    mark: lines => {
+      const isPicked = picked !== null && lines[0] <= picked[1] && lines[1] >= picked[0]
+      const press = async () => {
+        const before = await read($, commentDraft)
+        await pickRange($, before, pressBlock(before, { patch: key, path: file.path, scope: 'document' }, lines))
+      }
+      return (
+        <Button key={`note-${lines[0]}`} plain dimColor={!isPicked} label="✎ " onPress={() => void press().catch(() => undefined)}>
+          {isPicked ? <Text color={COLORS.link}>✎ </Text> : '✎ '}
+        </Button>
+      )
+    },
+  }
+  return { notes, stale: stale.map(comment => commentNoteRow($, els, `pc-${comment.id}`, comment, 0, true)) }
+}
 
 // 미리보기 패널의 원문 줄 보기: 번호 붙은 줄(번호를 누르면 줄·범위 댓글), 범위 끝 줄 밑에 초안 칸·단 댓글.
 // 문서가 바뀌어 짚은 줄 글이 달라진 댓글은 본문 끝에 "줄이 바뀜"으로 모은다(지우지 않는다: 보낼 때 적어 둔 원문이 같이 간다).
@@ -4660,7 +4712,7 @@ export const register: Register = (on, options) => {
           />
         )}
         <Button key={`quote-turn-${card.durationMs}`} plain dimColor label="❝ quote" onPress={() => void quoteSelection($, answer)} />
-        {/* 그 답변을 미리보기 패널의 원문 줄 보기로: 문서처럼 줄 번호를 눌러 댓글을 달고 다음 프롬프트에 같이 보낸다 */}
+        {/* 그 답변을 미리보기 패널로: 문서처럼 문단의 ✎(또는 c 의 줄 번호)를 눌러 댓글을 달고 다음 프롬프트에 같이 보낸다 */}
         {answer !== '' && (
           <Button key={`comment-turn-${card.durationMs}`} plain dimColor label="✎ comment" onPress={() => void openDocComments($, answerPath(card.durationMs)).catch(() => undefined)} />
         )}
@@ -5148,6 +5200,30 @@ export const register: Register = (on, options) => {
       return { offset: paneOffsets.get(PREVIEW_PANE) ?? 0, bodyRows: DIFF_BODY_GUESS, top }
     }
     const window = isSource ? await sourceWindow() : null
+    // 그려진 보기: 트리는 문단마다 요소가 많아 휠 한 칸 비용이 문서 길이만큼 는다. 창 위아래 반 화면 넘게까지만 그린다.
+    // 엔진은 굴릴 때마다 새 창 위치로 이 훅을 다시 부르므로 위치를 atom 에 적지 않는다(적으면 한 번 더 그려 짧은 문서가 두 배 무거웠다).
+    // 위치는 반 화면 단위로 끊어, 그 안에서 굴리는 동안은 같은 트리를 그린다.
+    // 창을 모르는 곳(테스트 하네스)과 높이 어림이 어긋난 문서는 전부 그린다.
+    const rendered = () => {
+      const sizes = heightsOf(text, `${columns}|${face?.bubble ?? ''}`)
+      const half = Math.max(1, Math.ceil((seen?.bodyRows ?? 0) / 2))
+      const view =
+        seen && seen.bodyRows > 0 && sizes.isExact
+          ? { offset: Math.floor(seen.offset / half) * half, bodyRows: seen.bodyRows + half, margin: half, top: jumpsTop(PREVIEW_PANE) + 3 + (isTwoRows ? 1 : 0), heights: sizes.heights }
+          : undefined
+      const { notes, stale } = previewNotes($, els, file, text, draft, comments, columns, view, face?.bubble)
+      return (
+        <Box flexDirection="column">
+          {renderMarkdown(text, els, { ...COLORS, ...(face ? { codeBg: face.bubble } : {}) }, columns - 1, {
+            document: true,
+            onCopy: (source, press) => void copyText($, source, press, 'code'),
+            notes,
+          })}
+          {stale.length > 0 && <Box height={1} />}
+          {stale}
+        </Box>
+      )
+    }
     const buttonRow = (
       <Box key="preview-buttons" columnGap={2} flexShrink={0}>
         {file.error === undefined && <Button key="preview-source" plain dimColor={!isSource} hotkey="c" label={isSource ? T.previewRendered : T.previewComment} onPress={toggleSource} />}
@@ -5182,10 +5258,7 @@ export const register: Register = (on, options) => {
           ) : window ? (
             previewSourceView($, els, file, text, columns - 1, draft, comments, window, face?.bubble)
           ) : (
-            renderMarkdown(text, els, { ...COLORS, ...(face ? { codeBg: face.bubble } : {}) }, columns - 1, {
-              document: true,
-              onCopy: (source, press) => void copyText($, source, press, 'code'),
-            })
+            rendered()
           )}
         </Box>
         {isCut && (
@@ -5245,7 +5318,8 @@ export const register: Register = (on, options) => {
   on('ui.scroll', { component: 'Pane' }, async ($, e, next) => {
     if (!DESK_PANES.has(e.requestId)) return next(e)
     // 막대 손잡이 크기에 쓰는 트리 높이(jumps.tsx): 엔진은 이때만 알려 준다.
-    learnRows(e.requestId, e.contentRows)
+    const isExact = learnRows(e.requestId, e.contentRows)
+    if (e.requestId === PREVIEW_PANE && !isExact && !(await read($, previewSource))) previewHeights.isExact = false
     const restore = e.contentRows > 0 ? restoreOffsets.get(e.requestId) : undefined
     if (restore !== undefined) restoreOffsets.delete(e.requestId)
     const asked = restore === undefined ? e : { ...e, offset: restore }
@@ -5260,7 +5334,7 @@ export const register: Register = (on, options) => {
     const follow = (w: { offset: number; bodyRows: number }) =>
       w.bodyRows === e.bodyRows && Math.abs(w.offset - asked.offset) * 2 <= e.bodyRows ? w : { offset: asked.offset, bodyRows: e.bodyRows }
     if (e.requestId === PANE) void update($, diffWindow, follow).catch(() => undefined)
-    // 미리보기는 원문 줄 보기일 때만: 그려진 보기에는 창을 쓰지 않아 다시 그릴 까닭이 없다.
+    // 미리보기는 원문 줄 보기일 때만: 그려진 보기는 그릴 때 받은 위치를 쓴다.
     if (e.requestId === PREVIEW_PANE && (await read($, previewSource))) void update($, previewWindow, follow).catch(() => undefined)
     return moved
   })
