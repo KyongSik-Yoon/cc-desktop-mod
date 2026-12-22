@@ -34,7 +34,7 @@ import type { SlackCall } from './slack'
 import { T, langFromConfig, langSetting, setLang } from './i18n'
 import { COLORS, ago, cellWidth, clip, fillPrompt, rowButton, type Els } from './util'
 import { renderMarkdown } from './shared/markdown'
-import { learnRows, withJumps, type PaneSite } from './shared/jumps'
+import { keptTree, learnRows, nearTree, withJumps, type PaneSite } from './shared/jumps'
 
 const SLACK_PANE = 'desk-slack'
 // 답장 입력칸이 자랄 수 있는 줄 수(desk-look 의 diff 줄 댓글 칸과 같다).
@@ -361,6 +361,9 @@ export const register: Register = (on, options) => {
     const { Box, Text, Button, Input, Link } = els
     const [state, view, armed, now, me] = await Promise.all([read($, slack), read($, slackView), read($, open), $.clock.now(), $.store.get('slackMe').catch(() => undefined)])
     const columns = Math.max(24, e.props.bodyColumns)
+    // 그리는 데 쓰는 값이 그대로면(굴리기만 했으면) 만든 트리를 다시 쓴다. now 는 "3분 전" 글이 바뀌는 분까지만.
+    const inputs = [state, view, armed, me, columns, Math.floor(now / 60_000), slackDraft, slackSent, T.slackBack]
+    const pane = (build: () => JSX.Element) => paneJumps($, els, e, nearTree(els, e, keptTree(e.requestId, inputs, build, () => next.signal.aborted)))
     const server = state?.server ?? null
     const myId = (me as { id?: string } | undefined)?.id ?? ''
     const when = (ts: string) => ago(Number(ts.split('.')[0]) * 1000, now)
@@ -387,7 +390,7 @@ export const register: Register = (on, options) => {
           onPress={() => void (view.thread === null ? closeSlackView($) : openSlackRoom($, server, view.channel))}
         />
       )
-      return paneJumps($, els, e, (
+      return pane(() => (
         <Box flexDirection="column" rowGap={1}>
           <Box columnGap={1}>
             {back('slack-back')}
@@ -511,7 +514,7 @@ export const register: Register = (on, options) => {
         </Box>
       )
     })
-    return paneJumps($, els, e, (
+    return pane(() => (
       <Box flexDirection="column" rowGap={1}>
         {head}
         {message !== null && <Text color={state?.status === 'failed' ? COLORS.danger : COLORS.muted}>{message}</Text>}

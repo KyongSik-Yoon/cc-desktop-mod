@@ -1,5 +1,7 @@
 import type { Elements } from 'claude-code'
 
+import { sameValue } from './same'
+
 // 긴 패널의 맨 위에 "끝으로", 맨 아래에 "처음으로" 버튼을 두고(사람의 End·Home 키와 같은 곳으로 간다),
 // 오른쪽 끝 한 칸에 지금 보는 위치를 막대로 그린다(엔진은 패널 스크롤바를 그리지 않는다. 누를 수는 없다).
 // 원본은 desk-look/hooks/jumps.tsx 이고 scripts/sync-shared.sh 가 형제 플러그인의 hooks/shared/ 로 복사한다.
@@ -22,7 +24,10 @@ const heights = new Map<string, { estimate: number; contentRows?: number; top?: 
 export function learnRows(requestId: string, contentRows: number): boolean {
   const known = heights.get(requestId)
   if (known) known.contentRows = contentRows
-  return !known || known.estimate === contentRows
+  const isExact = !known || known.estimate === contentRows
+  const kept = trees.get(requestId)
+  if (kept && !isExact) kept.isExact = false
+  return isExact
 }
 
 // 버튼과 막대는 트리가 창보다 길 때만. 엔진은 트리 높이를 사람이 스크롤할 때만 알려 주므로 그리기 전에 어림한다.
@@ -237,6 +242,12 @@ export function treeRows(node: unknown, columns: number): number {
   return kept.rows
 }
 
+// 숨겼거나 절대 위치라 줄을 차지하지 않는 자식(간격도 세지 않는다).
+function isOutOfFlow(node: unknown): boolean {
+  const props = (node as Node)?.props
+  return props?.display === 'none' || props?.position === 'absolute'
+}
+
 function countRows(node: unknown, columns: number): number {
   if (typeof node === 'string' || typeof node === 'number') return wrapped(String(node), columns, true)
   if (!node || typeof node !== 'object') return 0
@@ -264,13 +275,92 @@ function countRows(node: unknown, columns: number): number {
   const border = props.borderStyle ? 2 : 0
   const own = typeof props.width === 'number' ? Math.min(props.width, columns) : columns
   const inner = Math.max(1, own - edge(props, 'padding', 'Left') - edge(props, 'padding', 'Right') - border)
-  const kids = childrenOf(element).filter(child => {
-    const childProps = (child as Node)?.props
-    return !childProps || (childProps.display !== 'none' && childProps.position !== 'absolute')
-  })
+  const kids = childrenOf(element).filter(child => !isOutOfFlow(child))
   const isRow = props.flexDirection === undefined || props.flexDirection === 'row' || props.flexDirection === 'row-reverse'
   const body = isRow
     ? kids.reduce((most: number, child) => Math.max(most, treeRows(child, inner)), 0)
     : kids.reduce((sum: number, child) => sum + treeRows(child, inner), 0) + space(props.rowGap ?? props.gap) * Math.max(0, kids.length - 1)
   return outer + border + edge(props, 'padding', 'Top') + edge(props, 'padding', 'Bottom') + body
+}
+
+// 패널마다 마지막으로 만든 트리. 엔진은 휠 한 칸마다 그리기 훅을 다시 부르고 트리를 통째로 다시 받아 재므로, 글이 많은 패널은
+// 굴릴 때마다 모든 글을 새로 만들고 재느라 무거웠다(글 60개인 Slack 방이 문서 미리보기의 일곱 배). 그리는 데 쓰는 값
+// (inputs)이 그대로면 만든 트리를 다시 쓰고, 그 트리에서 창 둘레만 남긴다.
+// isExact 는 높이 어림이 엔진이 잰 것과 맞았는지(learnRows): 어긋나면 빈 상자가 진짜 글로 바뀔 때 글이 튀므로 다 그린다.
+type KeptTree = { inputs: unknown[]; tree: JSX.Element; isExact: boolean; rows: number; columns: number; near?: { key: string; tree: JSX.Element } }
+const trees = new Map<string, KeptTree>()
+
+// inputs 에는 build 가 읽는 것을 모두 넣는다(atom 값, 모듈 변수, 폭, 언어). 빠뜨리면 옛 그림이 남는다.
+// isAborted: 버려진 그리기의 $ 는 호출이 취소되므로, 그 $ 를 쥔 버튼이 든 트리는 남기지 않는다.
+export function keptTree(requestId: string, inputs: unknown[], build: () => JSX.Element, isAborted: () => boolean): JSX.Element {
+  const kept = trees.get(requestId)
+  if (kept && sameValue(kept.inputs, inputs)) return kept.tree
+  const tree = keepRows(build())
+  // 어림이 어긋난 트리를 같은 높이로 다시 만들었으면(1분마다 "3분 전" 이 바뀔 때) 여전히 어긋난다.
+  const isExact = !kept || kept.isExact || kept.rows !== treeRows(tree, kept.columns)
+  if (isAborted()) trees.delete(requestId)
+  else trees.set(requestId, { inputs, tree, isExact, rows: kept?.rows ?? 0, columns: kept?.columns ?? 80 })
+  return tree
+}
+
+// keptTree 가 준 트리에서 창 둘레만 남긴 것. 창을 모르거나(테스트 하네스) 높이 어림이 어긋난 트리는 그대로.
+export function nearTree(els: Els, e: PaneSite, tree: JSX.Element): JSX.Element {
+  const kept = trees.get(e.requestId)
+  const span = paneSpan(e.props.scroll)
+  if (kept?.tree !== tree || !span) return tree
+  const columns = Math.max(1, e.props.bodyColumns ?? 80)
+  kept.columns = columns
+  kept.rows = treeRows(tree, columns)
+  if (!kept.isExact) return tree
+  const top = jumpsTop(e.requestId)
+  const key = [span.offset, span.bodyRows, top, columns].join()
+  if (kept.near?.key !== key) {
+    const from = clampSpan(span.offset - top, span.bodyRows, kept.rows)
+    kept.near = { key, tree: keepRows(blankFar(els, tree, 0, columns, from - span.margin, from + span.bodyRows + span.margin) as JSX.Element) }
+  }
+  return kept.near.tree
+}
+
+// [from, to) 줄에 걸치지 않는 덩어리를 높이만 같은 빈 상자로 바꾼다(연달은 것은 하나로). at 은 이 트리의 첫 줄.
+// 버튼과 입력칸은 멀어도 남긴다: 단축키는 그려진 버튼만 받고, 앞에 있는 버튼이 바뀌면 입력칸이 초점을 잃는다.
+function blankFar(els: Els, node: unknown, at: number, columns: number, from: number, to: number): unknown {
+  const { Box } = els
+  const rows = treeRows(node, columns)
+  if (rows === 0 || (at >= from && at + rows <= to)) return node
+  const element = node as Node
+  const props = element.props ?? {}
+  if ((at >= to || at + rows <= from) && !holdsPress(node)) return <Box height={rows} flexShrink={0} />
+  if (element.type !== 'Box' || props.flexDirection !== 'column' || props.borderStyle || typeof props.height === 'number') return node
+  const inner = Math.max(1, (typeof props.width === 'number' ? Math.min(props.width, columns) : columns) - edge(props, 'padding', 'Left') - edge(props, 'padding', 'Right'))
+  const gap = space(props.rowGap ?? props.gap)
+  const kids: unknown[] = []
+  let row = at + edge(props, 'margin', 'Top') + edge(props, 'padding', 'Top')
+  let blank = 0
+  const flush = () => {
+    if (blank > 0) kids.push(<Box height={blank} flexShrink={0} />)
+    blank = 0
+  }
+  for (const kid of childrenOf(element)) {
+    if (isOutOfFlow(kid)) {
+      kids.push(kid)
+      continue
+    }
+    if (typeof kid === 'object' && kid !== null && !keptRows.has(kid)) keepRows(kid)
+    const height = treeRows(kid, inner)
+    if (height > 0 && (row >= to || row + height <= from) && !holdsPress(kid)) blank += height + (blank > 0 ? gap : 0)
+    else {
+      flush()
+      kids.push(blankFar(els, kid, row, inner, from, to))
+    }
+    row += height + gap
+  }
+  flush()
+  return element.children === undefined ? { ...element, props: { ...props, children: kids } } : { ...element, children: kids }
+}
+
+function holdsPress(node: unknown): boolean {
+  if (Array.isArray(node)) return node.some(holdsPress)
+  if (!node || typeof node !== 'object') return false
+  const { type } = node as Node
+  return type === 'Button' || type === 'Input' || childrenOf(node as Node).some(holdsPress)
 }

@@ -4,6 +4,7 @@ import { describe, expect, test, type TestBody } from 'claude-code/testing'
 import { asanaPrompt, commentCall, doneSince, dueChip, findAsanaServer, groupTasks, keyFieldNames, keySearchCalls, keyFieldGids, listCalls, mentionHtml, nextOffset, notesMarkdown, projectTasksCall, searchCall, storyPatch, storyView, textDiff, toDetail, toProjects, toStory, toTasks, updateCall, updateProblem } from '../hooks/asana'
 import { setLang } from '../hooks/i18n'
 import { parseBlocks, parseInline, plainText } from '../hooks/shared/markdown'
+import { treeRows } from '../hooks/shared/jumps'
 
 const KO = { options: { language: 'ko' } }
 const VIEWPORT = { columns: 100, rows: 40 }
@@ -260,6 +261,54 @@ describe('Asana 패널', () => {
     expect(v2?.parent).toBeNull()
     expect(v2?.subtasks).toEqual([{ gid: 's1', name: '하나', completed: null }])
     expect(toDetail({ data: { gid: 'p', name: '부모' } })?.subtasks).toEqual([])
+  })
+
+  test('댓글이 많은 태스크는 창 둘레만 그리되 높이와 버튼은 그대로, 쓰던 댓글은 굴려도 남는다', KO, async ($, on) => {
+    const text = (value: unknown) => ({ value: { content: [{ type: 'text', text: JSON.stringify(value) }], isError: false } })
+    on('clock.now', () => ({ value: Date.parse('2026-10-16T03:00:00Z') }))
+    on('ui.open', () => ({ value: { isPlaced: true } }))
+    on('tool.list', () => ({ value: V2.map(name => ({ name, description: '', mcp: true })) }))
+    on('tool.check', () => ({ decision: 'allow' }) as never)
+    on('mcp.call', ($, e) => {
+      switch (e.tool) {
+        case 'get_my_tasks':
+          return text({ data: [{ gid: 'p', name: '큰 태스크', memberships: [] }] })
+        case 'get_task':
+          return text({ data: { gid: 'p', name: '큰 태스크', notes: Array.from({ length: 30 }, (_, i) => `설명${i}줄`).join('\n\n'), parent: null, subtasks: [] } })
+        case 'get_task_stories':
+          return text({ data: Array.from({ length: 40 }, (_, i) => ({ gid: `m${i}`, text: `댓글${i}번`, html_text: `<body>댓글${i}번 ${'낱말 '.repeat(i)}</body>`, created_by: { name: 'Alex' }, resource_subtype: 'comment_added' })) })
+        default:
+          return text({ data: { gid: 'me' } })
+      }
+    })
+    await $.command.run({ command: 'desk-asana', args: '' } as never)
+    const mount = (scroll?: { offset: number; bodyRows: number }) => $.ui.mount({ plugin: 'desk-asana', surface: 'terminal', component: 'Pane', requestId: 'desk-asana', viewport: VIEWPORT, props: { title: 'Asana', isFocused: true, bodyColumns: 60, ...(scroll ? { scroll } : {}) } as never })
+    const pane = await mount()
+    await pane.press({ key: 'asana-task-p' })
+    await wait(50)
+    const all = await pane.drawn()
+    await pane.unmount()
+    const rows = treeRows(all, 60) + 2
+    const at = async (offset: number) => {
+      const near = await mount({ offset, bodyRows: 20 })
+      const tree = await near.drawn()
+      await near.unmount()
+      return { rows: treeRows(tree, 60), text: JSON.stringify(tree) }
+    }
+    for (const offset of [0, rows - 20]) {
+      const seen = await at(offset)
+      expect(seen.rows).toBe(rows)
+      expect(seen.text.length).toBeLessThan(JSON.stringify(all).length / 2)
+      expect([seen.text.includes('설명0줄'), seen.text.includes('댓글39번')]).toEqual([offset === 0, offset > 0])
+      expect(seen.text).toContain('asana-write-p-')
+      expect(seen.text).toContain('asana-back-end')
+    }
+    const last = await mount({ offset: rows - 20, bodyRows: 20 })
+    const key = /"key":"(asana-write-p-\d+)"/.exec(JSON.stringify(await last.drawn()))?.[1] ?? ''
+    await last.input({ key, text: '쓰던 댓글', kind: 'change' } as never)
+    await last.unmount()
+    expect((await at(rows - 20)).text).toContain('쓰던 댓글')
+    expect((await at(0)).text).toContain('쓰던 댓글')
   })
 
   test('하위 태스크로 들어가고 뒤로 나오면 상위 태스크, 다시 뒤로는 목록. 설명·하위 태스크·댓글은 줄로 나눈다', KO, async ($, on) => {

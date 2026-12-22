@@ -3,6 +3,7 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 
 import { LEASE_MS, closeRoom, emptyInbox, findSlackServer, holdsLease, inboxCall, mergeInbox, notices, parseHistory, parseMe, parseSearch, parseThread, readRoom, resultText, roomList, sendCall, slackFiles, slackMarkdown, slackText, snippet, tsCompare, unreadCount } from '../hooks/slack'
 import { parseBlocks } from '../hooks/shared/markdown'
+import { treeRows } from '../hooks/shared/jumps'
 
 const KO = { options: { language: 'ko' } }
 const VIEWPORT = { columns: 100, rows: 40 }
@@ -251,7 +252,7 @@ describe('Slack 패널', () => {
 
   // 엔진 흉내: 도구 목록·판정·MCP 응답. rules 가 false 인 도구는 세션 판정이 ask 다.
   // isClockMocked: 시계는 테스트가 mock.clock 으로 따로 돌린다.
-  function slackEngine(on: On, inbox: () => string, options: { rules?: (tool: string) => boolean; surfaces?: () => RenderSurface[]; isClockMocked?: boolean; store?: Record<string, unknown> } = {}) {
+  function slackEngine(on: On, inbox: () => string, options: { rules?: (tool: string) => boolean; surfaces?: () => RenderSurface[]; isClockMocked?: boolean; store?: Record<string, unknown>; history?: () => string } = {}) {
     const { rules = () => true, surfaces = () => ['terminal'] } = options
     const calls: Array<{ tool: string; args: Record<string, unknown> }> = []
     const notified: Array<{ text: string; title?: string }> = []
@@ -283,7 +284,7 @@ describe('Slack 패널', () => {
         case 'slack_search_public_and_private':
           return text({ results: inbox() })
         case 'slack_read_channel':
-          return text({ messages: HISTORY })
+          return text({ messages: options.history?.() ?? HISTORY })
         case 'slack_read_thread':
           return text({ messages: THREAD })
         default:
@@ -316,6 +317,48 @@ describe('Slack 패널', () => {
     surfaces = ['terminal']
     await clock.advance(60_000)
     expect(calls.map(call => call.tool)).toEqual(['slack_read_user_profile', 'slack_search_public_and_private'])
+  })
+
+  test('글이 많은 방은 창 둘레만 그리되 높이와 버튼은 그대로, 새 글·쓰던 답장은 바로 보인다', KO, async ($, on) => {
+    let count = 60
+    const history = () =>
+      ['Channel: DM (D01)', '', ...Array.from({ length: count }, (_, i) => [`=== Message from kevin <kevin@example.com> (U0KV) at 2026-10-16 15:24:20 KST === `, `Message TS: ${1792131860 + i * 400}.000001`, `글${i}번 ${'낱말 '.repeat(i % 40)}`, ...(i === 2 ? ['Thread: 2 replies (latest: 2026-10-16 15:40:00 KST)'] : []), ''].join('\n')).reverse()].join('\n')
+    slackEngine(on, () => search({ ...KEVIN, ts: '1792131860.241069', text: '안녕' }), { history })
+    await $.command.run({ command: 'desk-slack', args: '' } as never)
+    const mount = (scroll?: { offset: number; bodyRows: number }) => $.ui.mount({ plugin: 'desk-slack', surface: 'terminal', component: 'Pane', requestId: 'desk-slack', viewport: VIEWPORT, props: { title: 'Slack', isFocused: true, bodyColumns: 70, ...(scroll ? { scroll } : {}) } as never })
+    const pane = await mount()
+    await pane.press({ key: 'slack-room-D01' })
+    await wait(50)
+    const all = await pane.drawn()
+    await pane.unmount()
+    const rows = treeRows(all, 70) + 2
+    const at = async (offset: number) => {
+      const near = await mount({ offset, bodyRows: 20 })
+      const tree = await near.drawn()
+      await near.unmount()
+      return { rows: treeRows(tree, 70), text: JSON.stringify(tree) }
+    }
+    for (const offset of [0, Math.floor(rows / 2), rows - 20]) {
+      const seen = await at(offset)
+      expect(seen.rows).toBe(rows)
+      expect(seen.text.length).toBeLessThan(JSON.stringify(all).length / 2)
+      expect([seen.text.includes('글0번'), seen.text.includes('글59번')]).toEqual([offset === 0, offset === rows - 20])
+      // 먼 글의 답글 버튼과 답장 칸은 남는다
+      expect(seen.text).toContain('slack-thread-1792132660.000001')
+      expect(seen.text).toContain('"type":"Input"')
+    }
+    // 굴리는 사이에 친 답장도 입력칸에 그대로, 새로 읽은 글도 바로
+    const last = await mount({ offset: rows - 20, bodyRows: 20 })
+    const input = JSON.stringify(await last.find({ type: 'Input' }))
+    await last.input({ key: /"key":"([^"]+)"/.exec(input)?.[1] ?? '', text: '쓰던 답장', kind: 'change' } as never)
+    await last.unmount()
+    expect((await at(rows - 20)).text).toContain('쓰던 답장')
+    count = 61
+    const again = await mount({ offset: rows - 20, bodyRows: 20 })
+    await again.press({ key: 'slack-reload' })
+    await wait(50)
+    expect(JSON.stringify(await again.drawn())).toContain('글60번')
+    await again.unmount()
   })
 
   test('목록 → 대화방 → 답장, 닫기는 두 번, 새 메시지는 알림과 칩', KO, async ($, on) => {

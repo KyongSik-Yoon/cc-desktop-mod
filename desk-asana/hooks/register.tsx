@@ -39,7 +39,7 @@ import type { AsanaCall } from './asana'
 import { T, langFromConfig, langSetting, setLang } from './i18n'
 import { renderMarkdown } from './shared/markdown'
 import { COLORS, ago, cellWidth, clip, fillPrompt, rowButton, type Els } from './util'
-import { learnRows, withJumps, type PaneSite } from './shared/jumps'
+import { keptTree, learnRows, nearTree, withJumps, type PaneSite } from './shared/jumps'
 
 const ASANA_PANE = 'desk-asana'
 // 댓글 입력칸이 자랄 수 있는 줄 수(desk-look 의 diff 줄 댓글 칸과 같다).
@@ -659,6 +659,14 @@ export const register: Register = (on, options) => {
       $.clock.now(),
     ])
     const columns = Math.max(24, e.props.bodyColumns)
+    // 그리는 데 쓰는 값이 그대로면(굴리기만 했으면) 만든 트리를 다시 쓴다. now 는 "3분 전" 글이 바뀌는 분까지만.
+    const inputs = [
+      [state, view, armed, found, search, tab, projects, project, editing],
+      [asanaDraft, asanaQuery, asanaWriteRound, asanaToken, asanaKeyFields, asanaEditDraft, asanaEditRound, asanaMe, asanaFindText, asanaFindRound],
+      [columns, Math.floor(now / 60_000), T.asanaBack],
+    ]
+    const kept = (build: () => JSX.Element) => keptTree(e.requestId, inputs, build, () => next.signal.aborted)
+    const pane = (build: () => JSX.Element) => paneJumps($, els, e, nearTree(els, e, kept(build)))
     const server = state?.server ?? null
     const today = localDay(now)
     const due = (dueOn: string | null) => {
@@ -736,7 +744,7 @@ export const register: Register = (on, options) => {
       const subtasks = task.subtasks ?? []
       const canPickStatus = task.status !== null && task.statuses.length > 0
       const isStatusPicking = armed['asana:status'] ?? false
-      return paneJumps($, els, e, (
+      return pane(() => (
         <Box flexDirection="column" rowGap={1}>
           {head}
           <Box flexDirection="column">
@@ -965,7 +973,7 @@ export const register: Register = (on, options) => {
                 ? T.asanaLoading
                 : T.asanaProjectEmpty
               : null
-        return (
+        return kept(() => (
           <Box flexDirection="column" rowGap={1}>
             {tabs}
             <Box flexDirection="column">
@@ -1022,7 +1030,7 @@ export const register: Register = (on, options) => {
               <Button key="asana-project-back-end" plain dimColor label={T.asanaProjectsBack} onPress={() => void closeAsanaProject($)} />
             </Box>
           </Box>
-        )
+        ))
       }
       const mine = (projects?.projects ?? []).filter(item => item.isMine)
       const message =
@@ -1033,7 +1041,7 @@ export const register: Register = (on, options) => {
             : mine.length === 0
               ? T.asanaNoProjects
               : null
-      return paneJumps($, els, e, (
+      return pane(() => (
         <Box flexDirection="column" rowGap={1}>
           {tabs}
           <Box columnGap={1}>
@@ -1075,7 +1083,7 @@ export const register: Register = (on, options) => {
                   ? T.asanaNoMatch
                   : T.asanaEmpty
                 : null
-    return paneJumps($, els, e, (
+    return pane(() => (
       <Box flexDirection="column" rowGap={1}>
         {!isUnready && tabs}
         <Box columnGap={1}>
