@@ -5894,6 +5894,45 @@ describe('데스크톱 모양 diff', () => {
     for (const [a, b] of [[{ a: 1 }, { a: 2 }], [{ a: undefined }, { b: undefined }], [[1], [1, 2]], [[], {}], [null, {}], [{ a: { b: 'x' } }, { a: { b: 'y' } }]]) expect(sameValue(a, b)).toBe(false)
   })
 
+  test('Bash 뒤 git 출력이 그대로면 diff 를 다시 적지 않고, 바뀌거나 /clear 로 비워지면 적는다', KO, async ($, on) => {
+    let patch = THEMED_PATCH
+    let written = 0
+    const timers: (() => void)[] = []
+    on('state.set', { plugin: 'desk-look', key: 'diff' }, ($, e, next) => {
+      written++
+      return next(e)
+    })
+    on('process.run', (($: unknown, e: { argv: string[] }) => {
+      const stdout = e.argv.includes('--show-toplevel') ? '/repo\n' : e.argv[1] === 'diff' && e.argv[2] === 'HEAD' ? patch : e.argv.includes('--abbrev-ref') ? 'main\n' : ''
+      return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    }) as never)
+    on('fs.read', () => {
+      throw new Error('ENOENT')
+    })
+    on('clock.now', () => ({ value: 0 }))
+    on('clock.every', () => ({ value: { cancel: () => undefined } }) as never)
+    on('clock.after', () => new Promise(resolve => timers.push(() => resolve({ value: undefined }))) as never)
+    on('session.end', () => ({ sessionId: 's1' }) as never)
+    on('session.messages', () => ({ value: [] as never }))
+    on('tool.call', () => ({ result: { stdout: '', stderr: '', interrupted: false } }) as never)
+    const bash = async () => {
+      await $.tool.call({ tool: 'Bash', command: 'true' } as never)
+      await wait(60)
+    }
+    await bash()
+    expect(written).toBe(1)
+    await bash()
+    await bash()
+    expect(written).toBe(1)
+    patch = THEMED_PATCH.replace('quantity', 'count')
+    await bash()
+    expect(written).toBe(2)
+    await $.session.end({ reason: 'clear' } as never)
+    timers.forEach(fire => fire())
+    await wait(60)
+    expect(written).toBe(3)
+  })
+
   test('diff 패널: 굴리면 만든 트리를 다시 쓰고, 그 버튼·댓글 글·끝을 넘은 창도 맞는다', KO, async ($, on) => {
     lightTheme(on)
     on('process.run', (($: unknown, e: { argv: string[] }) => {

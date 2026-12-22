@@ -1031,9 +1031,14 @@ function prChip(els: Els, $: EngineInterface, state: PrState | null) {
   }
 }
 
+// 마지막으로 읽은 git 출력과 그것을 적은 일. Bash 를 부를 때마다 다시 읽는데 대부분 바뀐 것이 없다: 같으면 다시 나누지도
+// 적지도 않는다(12번 부르는 턴에서, 400KB diff 를 나누고 적고 다시 그리는 일이 desk-look 몫의 3/4 이었다).
+let diffRead: { raw: unknown[]; written: Promise<boolean> } | null = null
+
 async function refreshDiff($: EngineInterface) {
   const inside = await $.process.run(['git', 'rev-parse', '--is-inside-work-tree'], { timeoutMs: 5000 })
   if (inside.exitCode !== 0) {
+    diffRead = null
     const cwd = await $.session.cwd()
     await update($, repo, () => ({ name: cwd.split('/').pop() ?? cwd, branch: null, isRepo: false }))
     await update($, diff, () => [])
@@ -1048,22 +1053,29 @@ async function refreshDiff($: EngineInterface) {
   // 새로 만든 파일은 `git diff HEAD` 에 안 잡힌다. 데스크톱처럼 보이도록 최대 20개까지 붙인다.
   const fresh = untracked.stdout.split('\n').filter(Boolean).slice(0, 20)
   const freshDiffs = await Promise.all(fresh.map(path => $.process.run(['git', 'diff', '--no-index', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '--', '/dev/null', path], { timeoutMs: 5000 })))
-  const files = [
-    ...parseDiff(tracked.stdout),
-    ...freshDiffs.flatMap(ran => parseDiff(ran.stdout, true)),
-  ]
   // 이 세션이 고친 저장소 안 파일 중 git 이 무시하는 것은 git diff·ls-files 어디에도 안 잡힌다. 세션 기록으로 보이게 골라 둔다.
   const root = top.stdout.trim()
   const inRepo = root ? (await read($, sessionEdits)).map(edit => edit.path).filter(path => path.startsWith(`${root}/`)) : []
   const ignored = inRepo.length ? (await $.process.run(['git', 'check-ignore', '--stdin'], { timeoutMs: 5000, stdin: `${inRepo.join('\n')}\n` })).stdout.split('\n').filter(Boolean) : []
-  await update($, repo, () => ({
-    name: root.split('/').pop() ?? '',
-    branch: branch.exitCode === 0 ? branch.stdout.trim() : null,
-    isRepo: true,
-    root: root || undefined,
-    ignored,
-  }))
-  await update($, diff, () => fitDiffs([files])[0] ?? [])
+  const raw = [root, branch.exitCode, branch.stdout, tracked.stdout, freshDiffs.map(ran => ran.stdout), ignored]
+  // 같은 것을 적는 중이면 기다린다: 부른 쪽이 곧 읽는다. 그 쓰기가 실패했으면(버려진 훅) 여기서 다시 적는다.
+  if (diffRead && sameValue(diffRead.raw, raw) && (await diffRead.written)) return
+  const files = [
+    ...parseDiff(tracked.stdout),
+    ...freshDiffs.flatMap(ran => parseDiff(ran.stdout, true)),
+  ]
+  const writing = (async () => {
+    await update($, repo, () => ({
+      name: root.split('/').pop() ?? '',
+      branch: branch.exitCode === 0 ? branch.stdout.trim() : null,
+      isRepo: true,
+      root: root || undefined,
+      ignored,
+    }))
+    await update($, diff, () => fitDiffs([files])[0] ?? [])
+  })()
+  diffRead = { raw, written: writing.then(() => true, () => false) }
+  await writing
 }
 
 // diff 패널의 되돌리기: 처음 누르면 5초 동안 확인 상태, 그 안에 한 번 더 누르면 HEAD 로 되돌린다.
@@ -2027,6 +2039,8 @@ async function listImages($: EngineInterface): Promise<Record<string, ImageInfo>
 function refreshSessionState($: EngineInterface, showPr: boolean) {
   contextPoints = []
   contextCompactions = []
+  // 세션이 바뀌면 atom 이 비워진다: 같은 diff 라도 다시 적는다.
+  diffRead = null
   void refreshDiff($).catch(() => undefined)
   void refreshUsage($).catch(() => undefined)
   if (showPr) void refreshPr($, false).catch(() => undefined)
