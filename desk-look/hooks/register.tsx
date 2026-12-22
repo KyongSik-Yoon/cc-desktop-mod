@@ -3098,7 +3098,7 @@ function previewNotes($: EngineInterface, els: Els, file: PreviewFile, text: str
     picked = picking ? rangeOf(rows, picking.anchor, picking.end) : null
     if (picking && picked) insert(picked[1], DRAFT_ROWS, commentDraftRow($, els, 'pc-draft', picking, linesIn(rows, picked), NOTE_GUTTER, fill))
   }
-  const { Box, Text, Button } = els
+  const { Text, Button } = els
   const notes: MarkdownNotes = {
     width,
     ...(view ? { view } : {}),
@@ -3109,19 +3109,12 @@ function previewNotes($: EngineInterface, els: Els, file: PreviewFile, text: str
         const before = await read($, commentDraft)
         await pickRange($, before, pressBlock(before, { patch: key, path: file.path, scope: 'document' }, lines))
       }
-      const button = (
+      const node = (
         <Button key={`note-${lines[0]}`} plain dimColor={!isPicked} label="✎ " onPress={() => void press().catch(() => undefined)}>
           {isPicked ? <Text color={COLORS.link}>✎ </Text> : '✎ '}
         </Button>
       )
-      // 바깥 상자가 자리를 지켜 ✎ 가 나고 들어도 글이 밀리지 않는다. 엔진이 훅 없이 켜고 끈다.
-      return isPicked ? button : (
-        <Box width={NOTE_GUTTER} flexShrink={0}>
-          <Box display="none" hover={{ display: 'flex' }}>
-            {button}
-          </Box>
-        </Box>
-      )
+      return { node, isPicked }
     },
   }
   return { notes, stale: stale.map(comment => commentNoteRow($, els, `pc-${comment.id}`, comment, 0, true)) }

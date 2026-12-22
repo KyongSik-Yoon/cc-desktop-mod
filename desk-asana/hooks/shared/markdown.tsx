@@ -374,10 +374,10 @@ export function splitFrontMatter(markdown: string): { fields: [string, string][]
 // notes 는 document 에서만 쓴다.
 export type MarkdownOptions = { onCopy?: (source: string, press: UiPressArgument) => void; document?: boolean; breaks?: boolean; cards?: boolean; notes?: MarkdownNotes }
 
-// 그려진 문서에 줄 댓글: 덩어리마다 왼쪽 여백(NOTE_GUTTER 칸)에 mark 를, 덩어리 바로 밑에 below 의 행들을 문서 폭으로 둔다.
+// 그려진 문서에 줄 댓글: 덩어리마다 왼쪽 여백(NOTE_GUTTER 칸)에 mark 를(고른 것이 아니면 포인터를 올린 동안만), 덩어리 바로 밑에 below 의 행들을 문서 폭으로 둔다.
 // lines 는 문서 원문의 줄 범위, width 는 문서가 실제로 받는 폭. below 가 있는 덩어리는 창 밖이어도 그린다(쓰던 입력칸이 사라지지 않게).
 export const NOTE_GUTTER = 2
-export type MarkdownNotes = { width: number; mark: (lines: Lines) => JSX.Element; below: (lines: Lines) => { height: number; node: JSX.Element }[]; view?: MarkdownView }
+export type MarkdownNotes = { width: number; mark: (lines: Lines) => { node: JSX.Element; isPicked: boolean }; below: (lines: Lines) => { height: number; node: JSX.Element }[]; view?: MarkdownView }
 
 // 보이는 곳만 그리기: 엔진은 휠 한 칸마다 트리를 통째로 다시 받아 재고 그려서, 긴 문서는 줄 수만큼 비용이 는다.
 // 창에서 위아래로 margin 줄 안에 드는 덩어리만 그리고, 나머지 연달은 덩어리는 높이만 같은 빈 상자 하나로 둔다.
@@ -669,11 +669,16 @@ export function renderMarkdown(markdown: string, els: Els, colors: Palette, colu
       const above = (node as { props?: { marginTop?: number } }).props?.marginTop ?? 0
       const left = NOTE_GUTTER + piece.indent
       // 요소 수가 곧 스크롤 비용이라 상자는 꼭 필요한 곳에만 둔다. mark 는 NOTE_GUTTER 칸을 채운다.
-      // 줄 상자의 key 는 hover 범위다: 포인터가 그 덩어리 위에 있을 때 mark 의 hover 가 켜진다.
-      const mark = lines ? notes.mark(lines) : <Text>{' '.repeat(NOTE_GUTTER)}</Text>
+      // 자리는 줄 상자의 안쪽 여백이 지키고, mark 상자는 제 폭만큼 왼쪽으로 당겨 나고 들어도 글이 밀리지 않는다.
+      // 줄 상자의 key 는 hover 범위다: 포인터가 그 덩어리 위에 있을 때 엔진이 훅 없이 mark 를 보인다.
+      const mark = lines && notes.mark(lines)
       return (
-        <Box key={`row-${piece.key}`} marginTop={piece.gap} flexDirection="row">
-          {above > 0 ? <Box paddingTop={above}>{mark}</Box> : mark}
+        <Box key={`row-${piece.key}`} marginTop={piece.gap} paddingLeft={NOTE_GUTTER} flexDirection="row">
+          {mark && (
+            <Box marginLeft={-NOTE_GUTTER} marginTop={above} flexShrink={0} {...(mark.isPicked ? {} : { display: 'none', hover: { display: 'flex' } })}>
+              {mark.node}
+            </Box>
+          )}
           {piece.indent > 0 && <Text color={colors.muted}>{' '.repeat(Math.max(0, piece.indent - cellWidth(piece.lead))) + piece.lead}</Text>}
           <Box width={width - left} flexShrink={0} flexDirection="column">
             {node}
