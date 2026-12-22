@@ -669,9 +669,10 @@ export function renderMarkdown(markdown: string, els: Els, colors: Palette, colu
       const above = (node as { props?: { marginTop?: number } }).props?.marginTop ?? 0
       const left = NOTE_GUTTER + piece.indent
       // 요소 수가 곧 스크롤 비용이라 상자는 꼭 필요한 곳에만 둔다. mark 는 NOTE_GUTTER 칸을 채운다.
+      // 줄 상자의 key 는 hover 범위다: 포인터가 그 덩어리 위에 있을 때 mark 의 hover 가 켜진다.
       const mark = lines ? notes.mark(lines) : <Text>{' '.repeat(NOTE_GUTTER)}</Text>
       return (
-        <Box marginTop={piece.gap} flexDirection="row">
+        <Box key={`row-${piece.key}`} marginTop={piece.gap} flexDirection="row">
           {above > 0 ? <Box paddingTop={above}>{mark}</Box> : mark}
           {piece.indent > 0 && <Text color={colors.muted}>{' '.repeat(Math.max(0, piece.indent - cellWidth(piece.lead))) + piece.lead}</Text>}
           <Box width={width - left} flexShrink={0} flexDirection="column">

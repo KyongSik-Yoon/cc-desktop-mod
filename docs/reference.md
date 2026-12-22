@@ -141,7 +141,7 @@ The Asana and Slack panes need no `permissions.allow` rules: since Claude Code 2
 - Opens three ways: the `◫ preview` chip at the end of a tool line that wrote or edited a `.md` file (a folded group line names the file, `◫ NOTES.md`), the `◫` right after a `.md` file name in the end-of-turn card, and `/desk-preview <file>` (no file reopens the last one)
 - A document Claude writes in a turn opens by itself when the turn ends, not while it is still being written. Files under a `.claude/` folder (memory, plans, skills) never open by themselves; `previewAutoOpen` turns this off
 - Follows the document: later writes and edits reload it. `r` reloads by hand, `d` opens the document in the diff pane, `o` opens it full-window in your default browser (the dock can't grow past 45% of the terminal). The page is written to a temporary folder (`/tmp/claude-<uid>/desk-look/`), relative images and links resolve against the document's folder, and mermaid diagrams render when online
-- Comment on it: press the `✎` beside a paragraph, heading, list item, table, code block or quote, write, Enter. `c` switches to numbered source lines for an exact line or a range. Both show the same comments
+- Comment on it: point at a paragraph, heading, list item, table, code block or quote, press the `✎` that appears beside it, write, Enter. `c` switches to numbered source lines for an exact line or a range. Both show the same comments
 - Long documents stay light to scroll: only what is near the window is drawn
 - Claude can open it too (the `preview` tool), for example when asked to show a README
 - Documents over 90,000 characters are drawn up to that point, with a note. The desktop app keeps its own Markdown

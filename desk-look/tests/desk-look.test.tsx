@@ -5515,9 +5515,13 @@ describe('미리보기 패널', () => {
     await $.tool.call({ tool: 'mcp__desk-look__preview', path: '/repo/PLAN.md' } as never)
     const pane = await $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'Pane', requestId: 'desk-preview', viewport: VIEWPORT, props: { title: 'PLAN.md', isFocused: true, bodyColumns: 70 } as never })
     for (const line of [0, 2, 5, 6, 7]) expect(await pane.find({ type: 'Button', key: `note-${line}` })).toBeDefined()
+    // ✎ 는 포인터를 올린 덩어리에만 보이고, 고른 덩어리에는 늘 보인다
+    const hidden = async () => JSON.stringify(await pane.drawn()).split('"display":"none"').length - 1
+    expect(await hidden()).toBe(5)
     // 다른 덩어리를 누르면 옮겨 가고, 같은 덩어리를 다시 누르면 닫힌다
     await pane.press({ key: 'note-2' })
     expect(JSON.stringify(await pane.find({ type: 'Input' }))).toContain('3–4번 줄')
+    expect(await hidden()).toBe(4)
     await pane.press({ key: 'note-6' })
     expect(JSON.stringify(await pane.find({ type: 'Input' }))).toContain('7번 줄')
     await pane.press({ key: 'note-6' })

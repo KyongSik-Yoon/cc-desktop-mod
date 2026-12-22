@@ -3077,7 +3077,7 @@ function heightsOf(text: string, look: string) {
 // 미리보기 패널에서 마지막으로 만든 본문. 엔진은 굴릴 때마다 훅을 다시 부르는데, 창이 같은 구간 안이면 본문이 같다.
 let previewBody: { text: string; key: string; node: JSX.Element } | null = null
 
-// 그려진 보기의 줄 댓글: 덩어리마다 왼쪽에 ✎, 고른 덩어리 밑에 입력칸, 단 댓글은 그 끝 줄이 든 덩어리 밑에.
+// 그려진 보기의 줄 댓글: 포인터를 올린 덩어리 왼쪽에만 ✎(고른 덩어리는 늘), 고른 덩어리 밑에 입력칸, 단 댓글은 그 끝 줄이 든 덩어리 밑에.
 // 댓글은 원문 줄 보기의 것과 같다(원문 줄 범위로 적는다). 덩어리에 들지 않는 줄(빈 줄·가로줄)에 단 것은 바로 앞 덩어리 밑에 둔다.
 function previewNotes($: EngineInterface, els: Els, file: PreviewFile, text: string, draft: CommentDraft | null, comments: LineComment[], width: number, view: MarkdownView | undefined, fill?: string) {
   const key = previewPatchKey(file.path)
@@ -3098,7 +3098,7 @@ function previewNotes($: EngineInterface, els: Els, file: PreviewFile, text: str
     picked = picking ? rangeOf(rows, picking.anchor, picking.end) : null
     if (picking && picked) insert(picked[1], DRAFT_ROWS, commentDraftRow($, els, 'pc-draft', picking, linesIn(rows, picked), NOTE_GUTTER, fill))
   }
-  const { Text, Button } = els
+  const { Box, Text, Button } = els
   const notes: MarkdownNotes = {
     width,
     ...(view ? { view } : {}),
@@ -3109,10 +3109,18 @@ function previewNotes($: EngineInterface, els: Els, file: PreviewFile, text: str
         const before = await read($, commentDraft)
         await pickRange($, before, pressBlock(before, { patch: key, path: file.path, scope: 'document' }, lines))
       }
-      return (
+      const button = (
         <Button key={`note-${lines[0]}`} plain dimColor={!isPicked} label="✎ " onPress={() => void press().catch(() => undefined)}>
           {isPicked ? <Text color={COLORS.link}>✎ </Text> : '✎ '}
         </Button>
+      )
+      // 바깥 상자가 자리를 지켜 ✎ 가 나고 들어도 글이 밀리지 않는다. 엔진이 훅 없이 켜고 끈다.
+      return isPicked ? button : (
+        <Box width={NOTE_GUTTER} flexShrink={0}>
+          <Box display="none" hover={{ display: 'flex' }}>
+            {button}
+          </Box>
+        </Box>
       )
     },
   }
