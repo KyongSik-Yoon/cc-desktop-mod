@@ -4669,26 +4669,21 @@ export const register: Register = (on, options) => {
     const els = $.ui.resolve(e)
     // 파일 이름과 ± 칩은 누르면 diff 패널의 그 파일로. 그 사이 빈칸으로 칩을 오른쪽 끝에 맞춘다(테두리·여백 4칸).
     // 빈칸은 버튼 밖에 둔다: 줄 전체가 버튼이면 대화를 고르거나 누르다 빈 곳을 건드려도 변경 사항 탭이 앞으로 온다.
-    // 마크다운 문서 줄은 끝에 ◫(미리보기)를 더 둔다. 그 네 칸(틈 하나, 버튼 셋)은 모든 줄이 비워 둬서 칩 열이 맞는다.
+    // 마크다운 문서 줄은 이름 바로 오른쪽에 ◫(미리보기)를 둔다: 문서를 여는 버튼이라 ± 칩보다 이름에 붙는다. 네 칸은 틈 하나와 버튼 셋.
     const face = await read($, surface)
-    const docSlot = card.files.some(file => isMarkdown(file.path)) ? 4 : 0
     const fileRow = (file: TurnEdit) => {
       const chips = ` +${file.added}  −${file.removed} `
-      const room = Math.max(8, width - 4 - cellWidth(chips) - docSlot)
+      const isDoc = isMarkdown(file.path)
+      const room = Math.max(8, width - 4 - cellWidth(chips) - (isDoc ? 4 : 0))
       const label = clipStart(name(file.path), room)
       const onPress = () => void openDiffAt($, file.path).catch(() => undefined)
-      const row = (
+      return (
         <Box>
           {rowButton(els, { key: `diffat-${card.durationMs}-${file.path}`, onPress }, label)}
+          {isDoc && <Text> </Text>}
+          {isDoc && previewIcon(els, $, `card-${card.durationMs}-${file.path}`, file.path, face?.bubble)}
           <Text>{' '.repeat(Math.max(0, room - cellWidth(label)))}</Text>
           {rowButton(els, { key: `diffat-chips-${card.durationMs}-${file.path}`, onPress }, '', diffChips(Text, file.added, file.removed))}
-        </Box>
-      )
-      if (docSlot === 0) return row
-      return (
-        <Box columnGap={1}>
-          {row}
-          {isMarkdown(file.path) ? previewIcon(els, $, `card-${card.durationMs}-${file.path}`, file.path, face?.bubble) : <Text>{iconLabel(' ')}</Text>}
         </Box>
       )
     }
