@@ -251,6 +251,8 @@ declare module 'claude-code' {
       images: Record<string, ImageInfo>
       // 터미널이 그림을 그리는 길(멀티플렉서 밖의 kitty·Ghostty, 전체 화면의 iTerm2). 못 그리면 null.
       graphics: Graphics
+      // 엔진이 전체 화면에서 붙여 넣은 이미지의 썸네일을 직접 그리는 환경인지. 그때는 말풍선 위 썸네일을 그리지 않는다.
+      engineThumbnails: boolean
       // herdr 에 `herdr --remote` 클라이언트가 붙어 있는지. 그 터미널은 알 수 없어 붙은 동안 그림 없이 그린다.
       herdrRemote: boolean
       pendingEdits: TurnEdit[]

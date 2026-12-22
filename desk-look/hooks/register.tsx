@@ -2,7 +2,7 @@ import { atom, memberOf, read, update } from 'claude-code'
 import type { Chunk, Elements, EngineInterface, ModelUsage, Register, RenderSurface, TextHoverProps, Timer, ToolGroupCall, TurnStepResult, UiPressArgument, UiScrollArgs } from 'claude-code'
 
 import type { ActivityKind, ActivityLog, ActivityState, TurnStats, AgentDetail, AgentRecord, AskQuestion, CommentDraft, LineComment, DiffFilter, DiffScope, DiffView, FileDiff, OpenedGaps, ImageInfo, PrCheck, PrInfo, PrState, PrThread, RepoInfo, RunCall, RunRow, Runs, AskState, CommitInfo, FoldedPane, Graphics, SessionEdit, SessionEntry, LiveSession, PreviewFile, Surface, TaskItem, TurnCard, TurnEdit, UsageBreakdown, UsageInfo, ContextCompaction, ContextPoint } from '../types'
-import { CORNER_SIZE, IMAGE_TOKEN, TMUX_GRAPHICS_FORMAT, bytesOf, cornerPixels, graphicsOf, herdrGraphicsOn, imageNumber, pngSize, thumbnailSize, type Corner } from './images'
+import { CORNER_SIZE, IMAGE_TOKEN, TMUX_GRAPHICS_FORMAT, bytesOf, cornerPixels, engineThumbnailsOf, graphicsOf, herdrGraphicsOn, imageNumber, pngSize, thumbnailSize, type Corner } from './images'
 import { cellWidth, codeSource, parseBlocks, renderMarkdown } from './markdown'
 import { blockHeight, diffBlock, diffBlocks, diffPalette, diffRows, gutterWidth, isTruecolor, openGaps, parseHunks, patchBlocks, untab, windowPlan, wrapRoom, wrappedHeights } from './diffview'
 import type { DiffBlock, DiffLine, DiffPalette, DiffRow, Gap } from './diffview'
@@ -80,6 +80,8 @@ const EMPTY_RUNS: Runs = { firstOf: {}, calls: {} }
 const notRun = atom({ plugin: 'desk-look', key: 'notRun' } as const, {} as Record<string, true>)
 const images = atom({ plugin: 'desk-look', key: 'images' } as const, {} as Record<string, ImageInfo>)
 const graphics = atom({ plugin: 'desk-look', key: 'graphics' } as const, null as Graphics)
+// 엔진이 전체 화면에서 └ [Image #N] 줄에 썸네일을 직접 그리는 환경인지(engineThumbnailsOf). 그때는 말풍선 위 썸네일을 그리지 않는다.
+const engineThumbnails = atom({ plugin: 'desk-look', key: 'engineThumbnails' } as const, false)
 // herdr 에 `herdr --remote` 클라이언트가 붙어 있는지. 원격 터미널은 알 수 없고(foot 처럼 kitty 그림을 버리는 곳도 있다)
 // 모든 클라이언트가 한 화면을 같이 보므로, 붙어 있는 동안은 그림 없이 그린다.
 const herdrRemote = atom({ plugin: 'desk-look', key: 'herdrRemote' } as const, false)
@@ -1816,21 +1818,69 @@ let surfaceAsksRemote = false
 let diffColors: DiffPalette | null = null
 
 async function refreshGraphics($: EngineInterface) {
-  const [TMUX, TMUX_PANE, ZELLIJ, HERDR_ENV, TERM, TERM_PROGRAM, TERM_PROGRAM_VERSION, CLAUDE_CODE_FORCE_TERMINAL_IMAGES, CLAUDE_CODE_ALT_SCREEN_FULL_REPAINT] =
-    await Promise.all([
-      $.env.get('TMUX'),
-      $.env.get('TMUX_PANE'),
-      $.env.get('ZELLIJ'),
-      $.env.get('HERDR_ENV'),
-      $.env.get('TERM'),
-      $.env.get('TERM_PROGRAM'),
-      $.env.get('TERM_PROGRAM_VERSION'),
-      $.env.get('CLAUDE_CODE_FORCE_TERMINAL_IMAGES'),
-      $.env.get('CLAUDE_CODE_ALT_SCREEN_FULL_REPAINT'),
-    ])
+  const [
+    TMUX,
+    TMUX_PANE,
+    ZELLIJ,
+    HERDR_ENV,
+    TERM,
+    TERM_PROGRAM,
+    TERM_PROGRAM_VERSION,
+    CLAUDE_CODE_FORCE_TERMINAL_IMAGES,
+    CLAUDE_CODE_ALT_SCREEN_FULL_REPAINT,
+    CLAUDE_CODE_IMAGE_THUMBNAILS,
+    CLAUDE_CODE_USE_BEDROCK,
+    CLAUDE_CODE_USE_VERTEX,
+    CLAUDE_CODE_USE_FOUNDRY,
+    CLAUDE_CODE_USE_ANTHROPIC_AWS,
+    DISABLE_TELEMETRY,
+    DO_NOT_TRACK,
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC,
+    CLAUDE_CODE_DISABLE_FEATURE_FLAGS,
+  ] = await Promise.all([
+    $.env.get('TMUX'),
+    $.env.get('TMUX_PANE'),
+    $.env.get('ZELLIJ'),
+    $.env.get('HERDR_ENV'),
+    $.env.get('TERM'),
+    $.env.get('TERM_PROGRAM'),
+    $.env.get('TERM_PROGRAM_VERSION'),
+    $.env.get('CLAUDE_CODE_FORCE_TERMINAL_IMAGES'),
+    $.env.get('CLAUDE_CODE_ALT_SCREEN_FULL_REPAINT'),
+    $.env.get('CLAUDE_CODE_IMAGE_THUMBNAILS'),
+    $.env.get('CLAUDE_CODE_USE_BEDROCK'),
+    $.env.get('CLAUDE_CODE_USE_VERTEX'),
+    $.env.get('CLAUDE_CODE_USE_FOUNDRY'),
+    $.env.get('CLAUDE_CODE_USE_ANTHROPIC_AWS'),
+    $.env.get('DISABLE_TELEMETRY'),
+    $.env.get('DO_NOT_TRACK'),
+    $.env.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'),
+    $.env.get('CLAUDE_CODE_DISABLE_FEATURE_FLAGS'),
+  ])
   const herdr = HERDR_ENV === '1' && herdrGraphicsOn(await readHerdrConfig($))
   const tmux = TMUX && TMUX_PANE ? await readTmuxGraphics($, TMUX_PANE) : null
-  const env = { TMUX, ZELLIJ, HERDR_ENV, TERM, TERM_PROGRAM, TERM_PROGRAM_VERSION, CLAUDE_CODE_FORCE_TERMINAL_IMAGES, CLAUDE_CODE_ALT_SCREEN_FULL_REPAINT }
+  const env = {
+    TMUX,
+    ZELLIJ,
+    HERDR_ENV,
+    TERM,
+    TERM_PROGRAM,
+    TERM_PROGRAM_VERSION,
+    CLAUDE_CODE_FORCE_TERMINAL_IMAGES,
+    CLAUDE_CODE_ALT_SCREEN_FULL_REPAINT,
+    CLAUDE_CODE_IMAGE_THUMBNAILS,
+    CLAUDE_CODE_USE_BEDROCK,
+    CLAUDE_CODE_USE_VERTEX,
+    CLAUDE_CODE_USE_FOUNDRY,
+    CLAUDE_CODE_USE_ANTHROPIC_AWS,
+    DISABLE_TELEMETRY,
+    DO_NOT_TRACK,
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC,
+    CLAUDE_CODE_DISABLE_FEATURE_FLAGS,
+  }
+  const kind = graphicsOf(env, herdr, tmux)
+  await update($, graphics, () => kind)
+  await update($, engineThumbnails, () => engineThumbnailsOf(env, kind))
   inHerdr = HERDR_ENV === '1'
   await update($, graphics, () => graphicsOf(env, herdr, tmux))
   await refreshHerdrRemote($)
@@ -4209,6 +4259,7 @@ export const register: Register = (on, options) => {
 
   // 사용자 프롬프트: 오른쪽 정렬 말풍선. omarchy 테마를 읽었으면 데스크톱처럼 회색 면, 아니면 둥근 테두리.
   // [Image #N] 은 데스크톱처럼 말풍선 위 썸네일로 바꾼다(kitty 그래픽·iTerm2 인라인 그림, 안 되는 터미널은 alt 글자).
+  // 엔진이 말풍선 아래에 썸네일을 직접 그리는 곳(engineThumbnails)에서는 같은 그림이 두 번 나오므로 엔진에 맡긴다.
   on('ui.render', { component: 'UserMessage' }, async ($, e, next) => {
     // 백그라운드 작업 알림과 에이전트가 보낸 메시지: 데스크톱처럼 그 자리에서 펼치는 줄. ctrl+o 화면은 엔진 그대로.
     if (e.surface === 'terminal' && !e.props.isExpanded && (e.props.from || e.props.task)) {
@@ -4223,16 +4274,19 @@ export const register: Register = (on, options) => {
     }
     const els = $.ui.resolve(e)
     const { Box, Text, Image } = els
-    const [face, known, kind, openState, remote] = await Promise.all([read($, surface), read($, images), read($, graphics), read($, open), read($, herdrRemote)])
+    const [face, known, kind, openState, remote, byEngine] = await Promise.all([
+      read($, surface), read($, images), read($, graphics), read($, open), read($, herdrRemote), read($, engineThumbnails),
+    ])
     // iTerm2 는 전체 화면 그리기에서만 그린다(엔진 기본 화면은 줄마다 그림을 다시 보내야 해서 alt 글자).
     // herdr 원격 클라이언트(foot 등)가 붙어 있으면 그림이 버려져 썸네일 자리가 비고 모서리 칸이 빠져 위·아래 줄이
     // 짧아지므로, 그동안은 그림을 못 그리는 터미널처럼 글리프 모서리로 그리고 그림 알림은 엔진의 └ [Image #N] 줄에 맡긴다.
     const canDraw = !remote && (kind === 'kitty' || kind === 'kitty-bytes' || (kind === 'iterm' && e.viewport?.isFullscreen === true))
+    const drawThumbnails = canDraw && !(byEngine && e.viewport?.isFullscreen === true)
     const columns = e.viewport?.columns ?? 80
     const { text: typed, pastes } = splitPastes(e.props.text)
     const found = [...typed.matchAll(IMAGE_TOKEN)]
       .map(match => ({ number: match[1] ?? '', info: known[match[1] ?? ''] }))
-      .filter((image): image is { number: string; info: ImageInfo } => canDraw && image.info !== undefined)
+      .filter((image): image is { number: string; info: ImageInfo } => drawThumbnails && image.info !== undefined)
     const attached = (
       await Promise.all(
         found.map(async image => {
@@ -4243,9 +4297,9 @@ export const register: Register = (on, options) => {
       )
     ).filter(image => image !== null)
     const shown = new Set(attached.map(image => image.number))
-    // 그림을 못 그리는 터미널에서는 [Image #N] 을 지운다. 엔진이 말풍선 아래 └ [Image #N] 줄로 이미 알려 준다.
+    // 썸네일을 여기서 그리지 않으면 [Image #N] 을 지운다. 엔진이 말풍선 아래 └ [Image #N] 줄로 이미 알려 준다.
     const text = typed
-      .replace(IMAGE_TOKEN, (token, number: string) => (shown.has(number) || !canDraw ? '' : token))
+      .replace(IMAGE_TOKEN, (token, number: string) => (shown.has(number) || !drawThumbnails ? '' : token))
       .replace(/[ \t]{2,}/g, ' ')
       .replace(/^\s*\n|\n\s*$/g, '')
       .trim()
