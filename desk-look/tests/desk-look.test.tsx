@@ -9,7 +9,7 @@ import { cellWidth, codeSource, columnWidths, inlineWidth, parseBlocks, parseInl
 import { previewOf, previewPatchKey, sourcePatch } from '../hooks/preview'
 import { commentContext, isStale } from '../hooks/comments'
 import { previewHtml } from '../hooks/preview-html'
-import { clampSpan, draftSpan, keepRows, paneSpan, scrollBar, treeRows } from '../hooks/jumps'
+import { clampSpan, draftSpan, keepRows, keptTree, learnRows, nearTree, paneSpan, scrollBar, treeRows, withJumps } from '../hooks/jumps'
 import { sameValue } from '../hooks/same'
 import { blockHeight, blocksCutAt, diffBlocks, diffPalette, diffRows, gutterWidth, isTruecolor, openGaps, parseHunks, rowHeight, windowPlan, wordSpan, WRAP_ROWS, wrapLine } from '../hooks/diffview'
 import { branchChoices, matchesPath } from '../hooks/gitview'
@@ -5892,6 +5892,58 @@ describe('데스크톱 모양 diff', () => {
     expect(blocksCutAt(rows, blocks, [4, 19]).map(block => (block.kind === 'lines' ? block.lines.length : 0))).toEqual([5, 15])
     expect(sameValue([{ a: [1, null], b: undefined }], [{ a: [1, null], b: undefined }])).toBe(true)
     for (const [a, b] of [[{ a: 1 }, { a: 2 }], [{ a: undefined }, { b: undefined }], [[1], [1, 2]], [[], {}], [null, {}], [{ a: { b: 'x' } }, { a: { b: 'y' } }]]) expect(sameValue(a, b)).toBe(false)
+  })
+
+  test('패널 트리 다시 쓰기: 창 둘레만 남기고, 높이·버튼·입력칸은 그대로, 값이 바뀌면 새로 만든다', KO, () => {
+    const els = { Box: 'Box', Text: 'Text', Button: 'Button', Input: 'Input' } as never
+    const node = (type: string, props: Record<string, unknown>, ...children: unknown[]) => ({ type, props, children })
+    // 글 60개: 높이가 제각각(여백·간격·접힌 줄·테두리 포함)이고, 몇 개에는 버튼이, 끝에는 입력칸이 있다
+    const post = (i: number) =>
+      node('Box', { flexDirection: 'column', marginTop: i % 3, rowGap: i % 2, paddingLeft: 2 }, node('Text', {}, `이름${i}.`), node('Text', {}, `글${i}. ${'낱말 '.repeat((i * 7) % 60)}`), i % 5 === 0 && node('Box', { borderStyle: 'round' }, node('Text', {}, `상자${i}.`)), i % 10 === 0 && node('Button', { key: `b${i}`, label: '답글' }))
+    const build = () => node('Box', { flexDirection: 'column', rowGap: 1 }, node('Text', {}, '제목.'), node('Box', { flexDirection: 'column', rowGap: 1 }, ...Array.from({ length: 60 }, (_, i) => post(i))), node('Input', { key: 'in', rows: 3 })) as never
+    const site = (requestId: string, offset: number) => ({ requestId, props: { scroll: { offset, bodyRows: 20 }, bodyColumns: 60 } })
+    const jumps = { toEnd: '끝', toStart: '처음', scroll: () => undefined }
+    // 트리를 줄마다의 글로 편다: 빈 상자는 빈 줄
+    const lines = (tree: unknown): string[] => {
+      const { type, props = {}, children } = tree as { type: string; props?: Record<string, number | string>; children?: unknown[] }
+      const kids = (children ?? []).flat(9).filter(kid => typeof kid === 'object' && kid !== null)
+      const rows = treeRows(tree, 60)
+      const own = [...Array(Number(props.marginTop ?? 0)).fill(''), ...(type === 'Box' && props.flexDirection === 'column' ? kids.flatMap((kid, i) => [...(i > 0 ? Array(Number(props.rowGap ?? 0)).fill('') : []), ...lines(kid)]) : [JSON.stringify(props.height === undefined ? tree : '')])]
+      return [...own, ...Array(Math.max(0, rows - own.length)).fill('')]
+    }
+    const tree = keptTree('p1', [1], build, () => false)
+    const all = lines(tree)
+    withJumps(els, tree, site('p1', 0), jumps)
+    const rows = treeRows(tree, 60)
+    for (let offset = 0; offset <= rows - 18; offset += 7) {
+      const near = nearTree(els, site('p1', offset), tree)
+      const text = JSON.stringify(near)
+      expect(treeRows(near, 60)).toBe(rows)
+      expect(lines(near).slice(Math.max(0, offset - 1), offset + 19)).toEqual(all.slice(Math.max(0, offset - 1), offset + 19))
+      expect(text.length).toBeLessThan(JSON.stringify(tree).length / 2)
+      for (const key of ['b0', 'b10', 'b50', 'in']) expect(text).toContain(`"key":"${key}"`)
+    }
+    // 같은 구간이면 같은 트리, 값이 같으면 다시 만들지 않는다
+    expect(nearTree(els, site('p1', 41), tree)).toBe(nearTree(els, site('p1', 49), tree))
+    expect(keptTree('p1', [1], () => { throw new Error('다시 만들었다') }, () => false)).toBe(tree)
+    // 내용이 줄어 창이 끝을 넘었으면 끝을 그린다
+    expect(JSON.stringify(nearTree(els, site('p1', 5000), tree))).toContain('글59.')
+    // 창을 모르면 전부
+    expect(nearTree(els, { requestId: 'p1', props: {} }, tree)).toBe(tree)
+    // 높이 어림이 엔진과 어긋나면 전부. 같은 높이로 다시 만들어도 그대로 전부, 높이가 달라지면 다시 둘레만
+    withJumps(els, nearTree(els, site('p1', 0), tree), site('p1', 0), jumps)
+    expect(learnRows('p1', rows + 2)).toBe(true)
+    expect(nearTree(els, site('p1', 0), tree)).not.toBe(tree)
+    expect(learnRows('p1', rows + 3)).toBe(false)
+    expect(nearTree(els, site('p1', 0), tree)).toBe(tree)
+    const again = keptTree('p1', [2], build, () => false)
+    expect(again).not.toBe(tree)
+    expect(nearTree(els, site('p1', 0), again)).toBe(again)
+    const taller = keptTree('p1', [3], () => node('Box', { flexDirection: 'column' }, build(), build()) as never, () => false)
+    expect(nearTree(els, site('p1', 0), taller)).not.toBe(taller)
+    // 버려진 그리기가 만든 것은 남기지 않는다
+    const aborted = keptTree('p2', [1], build, () => true)
+    expect(keptTree('p2', [1], build, () => false)).not.toBe(aborted)
   })
 
   test('Bash 뒤 git 출력이 그대로면 diff 를 다시 적지 않고, 바뀌거나 /clear 로 비워지면 적는다', KO, async ($, on) => {
