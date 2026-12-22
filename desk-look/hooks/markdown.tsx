@@ -1,7 +1,7 @@
 import type { Elements, UiPressArgument } from 'claude-code'
 
 import { renderDiagram } from './diagram'
-import { treeRows } from './jumps'
+import { clampSpan, treeRows, type PaneSpan } from './jumps'
 import { Lexer, type Token } from './vendor/marked.js'
 
 // 데스크톱 앱 산문 스타일로 마크다운을 Box/Text 트리로 그린다.
@@ -382,7 +382,7 @@ export type MarkdownNotes = { width: number; mark: (lines: Lines) => JSX.Element
 // 보이는 곳만 그리기: 엔진은 휠 한 칸마다 트리를 통째로 다시 받아 재고 그려서, 긴 문서는 줄 수만큼 비용이 는다.
 // 창에서 위아래로 margin 줄 안에 드는 덩어리만 그리고, 나머지 연달은 덩어리는 높이만 같은 빈 상자 하나로 둔다.
 // 높이는 처음 한 번 그려 어림하고(treeRows) heights 에 둔다. top 은 문서 첫 줄의 트리 안 행.
-export type MarkdownView = { offset: number; bodyRows: number; margin: number; top: number; heights: Map<string, number> }
+export type MarkdownView = PaneSpan & { top: number; heights: Map<string, number> }
 
 export function renderMarkdown(markdown: string, els: Els, colors: Palette, columns: number, options: MarkdownOptions = {}) {
   const { Box, Text, Code, Link, Button } = els
@@ -680,10 +680,9 @@ export function renderMarkdown(markdown: string, els: Els, colors: Palette, colu
         </Box>
       )
     }
-    for (const piece of pieces) {
+    const rows = pieces.map(piece => {
       const at = piece.block && isNoted(piece.block) ? linesOf.get(piece.block) : undefined
       const lines = at && ([at[0] + skipped, at[1] + skipped] as const)
-      const below = lines ? notes.below(lines) : []
       let node: JSX.Element | undefined
       let height = 0
       if (view) {
@@ -691,20 +690,25 @@ export function renderMarkdown(markdown: string, els: Els, colors: Palette, colu
         height = known ?? treeRows((node = draw(piece, lines)), width)
         if (known === undefined) view.heights.set(piece.key, height)
       }
-      const isNear = !view || (row + height > view.offset - view.margin && row < view.offset + view.bodyRows + view.margin)
+      return { piece, lines, height, node, below: lines ? notes.below(lines) : [] }
+    })
+    const total = rows.reduce((sum, { height, below }) => sum + height + below.reduce((more, note) => more + note.height, 0), top)
+    const from = view ? clampSpan(view.offset, view.bodyRows, total) : 0
+    for (const { piece, lines, height, node, below } of rows) {
+      const isNear = !view || (row + height > from - view.margin && row < from + view.bodyRows + view.margin)
       if (isNear || below.length > 0) {
         if (blank > 0) out.push(<Box height={blank} flexShrink={0} />)
         blank = 0
         out.push(node ?? draw(piece, lines))
       } else blank += height
       row += height
-      for (const { height, node } of below) {
+      for (const note of below) {
         out.push(
-          <Box height={height} flexShrink={0} flexDirection="column">
-            {node}
+          <Box height={note.height} flexShrink={0} flexDirection="column">
+            {note.node}
           </Box>,
         )
-        row += height
+        row += note.height
       }
     }
     if (blank > 0) out.push(<Box height={blank} flexShrink={0} />)

@@ -4,7 +4,7 @@ import type { Chunk, Elements, EngineInterface, ModelUsage, Register, RenderSurf
 import type { ActivityKind, ActivityLog, ActivityState, TurnStats, AgentDetail, AgentRecord, AskQuestion, CommentDraft, LineComment, DiffFilter, DiffScope, DiffView, FileDiff, OpenedGaps, ImageInfo, PrCheck, PrInfo, PrState, PrThread, RepoInfo, RunCall, RunRow, Runs, AskState, CommitInfo, FoldedPane, Graphics, SessionEdit, SessionEntry, LiveSession, PreviewFile, Surface, TaskItem, TurnCard, TurnEdit, UsageBreakdown, UsageInfo, ContextCompaction, ContextPoint } from '../types'
 import { CORNER_SIZE, IMAGE_TOKEN, TMUX_GRAPHICS_FORMAT, bytesOf, cornerPixels, engineThumbnailsOf, graphicsOf, herdrGraphicsOn, imageNumber, pngSize, thumbnailSize, type Corner } from './images'
 import { cellWidth, codeSource, parseBlocks, renderMarkdown, noteLines, NOTE_GUTTER, type MarkdownNotes, type MarkdownView } from './markdown'
-import { blockHeight, diffBlock, diffBlocks, diffPalette, diffRows, gutterWidth, isTruecolor, openGaps, parseHunks, patchBlocks, untab, windowPlan, wrapRoom, wrappedHeights } from './diffview'
+import { blockHeight, blocksCutAt, diffBlock, diffBlocks, diffPalette, diffRows, gutterWidth, isTruecolor, openGaps, parseHunks, patchBlocks, untab, windowPlan, wrapRoom, wrappedHeights } from './diffview'
 import type { DiffBlock, DiffLine, DiffPalette, DiffRow, Gap } from './diffview'
 import { commentContext, draftKey, isStale, lineRef, linesIn, pressBlock, pressLine, rangeLabel, rangeOf, rowOf } from './comments'
 import type { LinePress } from './comments'
@@ -29,8 +29,9 @@ import type { MergeAction, MergeResult, Ran } from './pr'
 import { LOG_FORMAT, MAX_COMMITS, SCOPES, baseCandidates, branchChoices, matchesPath, parseCommits, scopeLabel, scopeOf } from './gitview'
 import { T, currentLang, langFromConfig, langSetting, setLang, type Lang } from './i18n'
 import { previewHtml } from './preview-html'
-import { jumpsTop, keepRows, learnRows, withJumps, type PaneSite } from './jumps'
+import { clampSpan, draftSpan, jumpsTop, keepRows, learnRows, paneSpan, withJumps, type PaneSpan, type PaneSite } from './jumps'
 import { PREVIEW_PANE, PREVIEW_ROOM, PREVIEW_TOOL, answerPath, fileName, isAnswer, isDocComment, isMarkdown, isPrivate, previewOf, previewPatchKey, previewTool, sourceLines, sourcePatch } from './preview'
+import { sameValue } from './same'
 
 export { cellWidth } from './markdown'
 
@@ -87,14 +88,10 @@ const engineThumbnails = atom({ plugin: 'desk-look', key: 'engineThumbnails' } a
 const herdrRemote = atom({ plugin: 'desk-look', key: 'herdrRemote' } as const, false)
 const pendingEdits = atom({ plugin: 'desk-look', key: 'pendingEdits' } as const, [] as TurnEdit[])
 const turnCards = atom({ plugin: 'desk-look', key: 'turnCards' } as const, [] as TurnCard[])
-// /desk-diff 패널 창 위치: ui.scroll 이 알려 준 첫 행과 보이는 행 수. 보이는 곳만 그리는 데 쓴다.
-const diffWindow = atom({ plugin: 'desk-look', key: 'diffWindow' } as const, { offset: 0, bodyRows: 0 })
 // 미리보기 패널에 열린 문서, 그리고 이번 턴에 Write 로 쓴 문서(마지막 것이 턴 끝에 열린다).
 const previewFile = atom({ plugin: 'desk-look', key: 'preview' } as const, null as PreviewFile | null)
 // 미리보기 패널의 원문 줄 보기(c, 줄 댓글을 단다). 다른 문서를 열면 그려진 보기로 돌아간다.
 const previewSource = atom({ plugin: 'desk-look', key: 'previewSource' } as const, false)
-// 원문 줄 보기의 창(ui.scroll 이 적는다). 줄 번호 버튼은 이 창 둘레에만 단다(diffWindow 와 같은 방식).
-const previewWindow = atom({ plugin: 'desk-look', key: 'previewWindow' } as const, { offset: 0, bodyRows: 0 })
 const previewWritten = atom({ plugin: 'desk-look', key: 'previewWritten' } as const, null as string | null)
 const sessions = atom({ plugin: 'desk-look', key: 'sessions' } as const, [] as SessionEntry[])
 const sessionQuery = atom({ plugin: 'desk-look', key: 'sessionQuery' } as const, '')
@@ -1135,7 +1132,7 @@ async function loadPreview($: EngineInterface, asked: string): Promise<PreviewFi
         text => ({ path, text }),
         (error: unknown) => ({ path, text: '', error: error instanceof Error ? error.message : String(error) }),
       )
-  if (before?.path !== path) await Promise.all([update($, previewSource, () => false), update($, previewWindow, () => ({ offset: 0, bodyRows: 0 }))])
+  if (before?.path !== path) await update($, previewSource, () => false)
   await update($, previewFile, () => file)
   return file
 }
@@ -1417,7 +1414,7 @@ async function refreshPr($: EngineInterface, force: boolean) {
 async function openDiff($: EngineInterface, scope?: DiffScope) {
   await refreshDiffView($, scope)
   await $.ui.open({ ...(await paneLook($)), id: PANE, title: T.paneChanges, focus: true })
-  // 맨 위에서 보여 준다. 다시 연 패널의 창과 적어 둔 위치(diffWindow)도 이 스크롤로 맞춰진다.
+  // 맨 위에서 보여 준다. 다시 연 패널의 창도 이 스크롤로 맞춰진다.
   await scrollPane($, { to: 'start', in: PANE })
 }
 
@@ -3063,7 +3060,7 @@ function heightsOf(text: string, look: string) {
   return previewHeights
 }
 
-// 그려진 보기에서 마지막으로 만든 본문. 엔진은 굴릴 때마다 훅을 다시 부르는데, 창이 같은 구간 안이면 본문이 같다.
+// 미리보기 패널에서 마지막으로 만든 본문. 엔진은 굴릴 때마다 훅을 다시 부르는데, 창이 같은 구간 안이면 본문이 같다.
 let previewBody: { text: string; key: string; node: JSX.Element } | null = null
 
 // 그려진 보기의 줄 댓글: 덩어리마다 왼쪽에 ✎, 고른 덩어리 밑에 입력칸, 단 댓글은 그 끝 줄이 든 덩어리 밑에.
@@ -3111,13 +3108,12 @@ function previewNotes($: EngineInterface, els: Els, file: PreviewFile, text: str
 // 미리보기 패널의 원문 줄 보기: 번호 붙은 줄(번호를 누르면 줄·범위 댓글), 범위 끝 줄 밑에 초안 칸·단 댓글.
 // 문서가 바뀌어 짚은 줄 글이 달라진 댓글은 본문 끝에 "줄이 바뀜"으로 모은다(지우지 않는다: 보낼 때 적어 둔 원문이 같이 간다).
 // 줄 번호 버튼은 줄마다 요소가 늘어 스크롤이 두 배쯤 무거워져(749줄 문서, 휠 한 칸 196M → 400M), 창 둘레에만 단다.
-// 창은 반 화면 넘게 움직여야 다시 적히므로(ui.scroll), 그 지연을 덮게 위아래로 반 화면씩 더 단다.
-// window 는 패널 트리 안의 창, top 은 본문 첫 줄의 트리 안 행.
-type SourceWindow = { offset: number; bodyRows: number; top: number }
-function previewSourceView($: EngineInterface, els: Els, file: PreviewFile, text: string, columns: number, draft: CommentDraft | null, comments: LineComment[], window: SourceWindow, fill?: string) {
+// 엔진이 트리를 통째로 받아 재므로 창 둘레의 덩어리만 그리고, 나머지는 높이만 같은 빈 상자로 둔다(diff 패널과 같은 방식).
+// span 은 패널 트리 안의 구간, top 은 본문 첫 줄의 트리 안 행.
+function previewSourceView($: EngineInterface, els: Els, file: PreviewFile, text: string, columns: number, draft: CommentDraft | null, comments: LineComment[], span: PaneSpan, top: number, fill?: string) {
   const { Box } = els
   const key = previewPatchKey(file.path)
-  const { rows } = patchBlocks(sourcePatch(text))
+  const { rows, blocks } = patchBlocks(sourcePatch(text))
   const now = sourceLines(text)
   const mine = comments.filter(comment => comment.patch === key)
   const stale = mine.filter(comment => isStale(comment, now))
@@ -3133,8 +3129,6 @@ function previewSourceView($: EngineInterface, els: Els, file: PreviewFile, text
     if (row !== -1) insert(row, commentNoteRow($, els, `pc-${comment.id}`, comment, pad))
   }
   if (picking && picked) insert(picked[1], commentDraftRow($, els, 'pc-draft', picking, linesIn(rows, picked), pad, fill), DRAFT_ROWS)
-  const cuts = [...after.keys()].sort((a, b) => a - b)
-  const pieces = [...cuts, rows.length - 1].map((cut, index) => ({ from: index === 0 ? 0 : (cuts[index - 1] ?? 0) + 1, to: cut }))
   const options = { path: file.path, gutter, columns, wrap: true, unmodified: T.unmodifiedLines }
   const pick = {
     Button: els.Button,
@@ -3146,27 +3140,26 @@ function previewSourceView($: EngineInterface, els: Els, file: PreviewFile, text
     },
   }
   const wrap = wrapRoom(columns, gutter)
-  const half = Math.ceil(window.bodyRows / 2)
-  const [low, high] = [window.offset - half, window.offset + window.bodyRows + half]
-  const out: JSX.Element[] = []
-  let at = window.top
-  for (const [index, piece] of pieces.entries()) {
-    if (piece.to < piece.from) continue
-    let first = piece.from
-    for (const [n, block] of diffBlocks(rows.slice(piece.from, piece.to + 1)).entries()) {
-      const height = blockHeight(block, wrap)
-      const isNear = at + height > low && at < high
-      out.push(diffBlock(els, diffColors ?? plainPalette, block, `src.${index}.${n}`, isNear ? { ...options, pick: { ...pick, first } } : options))
-      first += block.kind === 'gap' ? 1 : block.lines.length
-      at += height
-    }
-    for (const note of after.get(piece.to) ?? []) {
-      out.push(note.node)
+  const items: { height: number; always?: boolean; node: () => JSX.Element }[] = []
+  let at = 0
+  let row = 0
+  // 번호 버튼은 그 구간에서 보일 수 있는 덩어리에만. from 은 덩어리를 다 센 뒤 정해진다(node 는 그 뒤에 불린다).
+  let from = 0
+  blocksCutAt(rows, blocks, [...after.keys()].sort((a, b) => a - b)).forEach((block, index) => {
+    const [first, start, height] = [row, at, blockHeight(block, wrap)]
+    const isPickable = () => start + height > from && start < from + span.bodyRows
+    items.push({ height, node: () => diffBlock(els, diffColors ?? plainPalette, block, `src.${index}`, isPickable() ? { ...options, pick: { ...pick, first } } : options) })
+    row += block.kind === 'gap' ? 1 : block.lines.length
+    at += height
+    for (const note of after.get(row - 1) ?? []) {
+      items.push({ height: note.height, always: true, node: () => note.node })
       at += note.height
     }
-  }
+  })
+  from = clampSpan(span.offset - top, span.bodyRows, at)
+  const out = windowPlan(items, from, span.bodyRows, span.margin).map((step, index) => ('skip' in step ? <Box key={`src-skip-${index}`} height={step.skip} flexShrink={0} /> : items[step.draw]?.node()))
   if (stale.length > 0) out.push(<Box key="pc-stale" height={1} />, ...stale.map(comment => commentNoteRow($, els, `pc-${comment.id}`, comment, 0, true)))
-  return <Box flexDirection="column">{out}</Box>
+  return <Box flexDirection="column">{out as never}</Box>
 }
 
 const AGENT_STATUS_COLOR: Record<string, string> = { completed: COLORS.success, failed: COLORS.danger }
@@ -3260,7 +3253,7 @@ type DiffSection =
 type VirtualDiff = {
   els: Els
   palette: DiffPalette
-  window: { offset: number; bodyRows: number }
+  span: PaneSpan
   columns: number
   wrap: boolean
   head: unknown[]
@@ -3302,14 +3295,26 @@ type DiffNotes = {
 // 창이 아직 없을 때(막 열림) 한 화면으로 치는 행 수.
 const DIFF_BODY_GUESS = 60
 
+// 댓글을 쓰는 동안 붙잡아 둔 구간(패널마다). 쓰지 않으면 비운다.
+const heldSpans = new Map<string, PaneSpan>()
+function spanOf(pane: string, scroll: { offset: number; bodyRows: number } | undefined, isDrafting: boolean): PaneSpan | null {
+  const span = isDrafting ? draftSpan(scroll, heldSpans.get(pane) ?? null) : paneSpan(scroll)
+  if (isDrafting && span) heldSpans.set(pane, span)
+  else heldSpans.delete(pane)
+  return span
+}
+
+// 마지막으로 만든 트리와 그것을 만든 값들, 그때 센 파일 머리 위치.
+let diffTree: { inputs: unknown[]; tree: JSX.Element; heads: typeof diffHeads } | null = null
+
 function virtualDiff(v: VirtualDiff) {
   const { Box, Text } = v.els
   type Item = { key: string; height: number; always?: boolean; node: () => unknown }
   const items: Item[] = []
   const tops = new Map<string, number>()
   // 창: 항목을 다 편 뒤 끝을 넘지 않게 깎는다(아래). 항목의 node 는 그 뒤에 불린다.
-  const rows = v.window.bodyRows || DIFF_BODY_GUESS
-  let windowTop = v.window.offset
+  const rows = v.span.bodyRows
+  let windowTop = v.span.offset
   const isOnScreen = (key: string, height: number) => {
     const at = tops.get(key) ?? 0
     return at + height > windowTop && at < windowTop + rows
@@ -3333,11 +3338,7 @@ function virtualDiff(v: VirtualDiff) {
       if (row !== -1) insert(row, { key: `cm-${comment.id}`, height: 1, node: () => v.notes.commentRow(`cm-${comment.id}`, comment, pad) })
     })
     if (draft && picked) insert(picked[1], { key: 'cm-draft', height: DRAFT_ROWS, node: () => v.notes.draftRow('cm-draft', draft, linesIn(rows, picked), pad) })
-    const cuts = [...after.keys()].sort((a, b) => a - b)
-    const cutBlocks =
-      cuts.length === 0
-        ? blocks
-        : [...cuts, rows.length - 1].flatMap((cut, index) => diffBlocks(rows.slice(index === 0 ? 0 : (cuts[index - 1] ?? 0) + 1, cut + 1)))
+    const cutBlocks = blocksCutAt(rows, blocks, [...after.keys()].sort((a, b) => a - b))
     // 줄로 가기(리뷰 항목)의 그 줄: 고른 줄처럼 번호를 뒤집어 표시하고, 그려진 위치를 focusLine 에 알린다.
     const jump = diffJump?.key === key ? diffJump : null
     const jumpRow = jump ? rows.findIndex(row => row.kind === 'line' && row.line.kind !== '-' && row.line.newNo === jump.newNo) : -1
@@ -3438,7 +3439,7 @@ function virtualDiff(v: VirtualDiff) {
     }
   }
 
-  // 누를 수 있는 번호 칸(줄마다 버튼)은 지금 보이는 덩어리에만: 앞뒤로 미리 그리는 두 화면까지 달면 스크롤이 35~45% 무거워진다.
+  // 누를 수 있는 번호 칸(줄마다 버튼)은 이 구간에서 보일 수 있는 덩어리에만: 앞뒤로 미리 그리는 줄까지 달면 스크롤이 무거워진다.
   let top = 0
   for (const item of items) {
     tops.set(item.key, top)
@@ -3446,9 +3447,8 @@ function virtualDiff(v: VirtualDiff) {
   }
   diffHeads = heads.map(head => ({ id: head.id, top: tops.get(head.key) ?? 0 }))
   if (jumped.at) diffJumpTop = { seq: jumped.at.seq, top: (tops.get(jumped.at.key) ?? 0) + jumped.at.inner }
-  // 내용이 줄어 창이 끝을 넘으면 엔진은 다시 묻지 않고 창을 끝으로 깎는다. 그 자리를 미리 그린다.
-  windowTop = Math.max(0, Math.min(windowTop, top - rows))
-  const steps = windowPlan(items, windowTop, rows)
+  windowTop = clampSpan(windowTop, rows, top)
+  const steps = windowPlan(items, windowTop, rows, v.span.margin)
   const drawn = steps.map((step, index) => ('skip' in step ? <Box key={`skip-${index}`} height={step.skip} /> : items[step.draw]?.node()))
   return <Box flexDirection="column">{drawn as never}</Box>
 }
@@ -5180,11 +5180,7 @@ export const register: Register = (on, options) => {
     const isFile = !isAnswer(file.path)
     const folder = file.path.slice(0, Math.max(0, file.path.length - fileName(file.path).length - 1))
     const noted = comments.filter(comment => comment.patch === previewPatchKey(file.path)).length
-    // 켤 때는 창을 비워, 적어 둔 패널 위치(paneOffsets)에서 다시 시작한다.
-    const toggleSource = () =>
-      void Promise.all([update($, previewWindow, () => ({ offset: 0, bodyRows: 0 })), update($, previewSource, isOn => !isOn)]).catch(() => undefined)
-    // 원문 줄 보기의 창: ui.scroll 이 적은 것, 없으면 엔진이 이번에 알려 준 창이나 적어 둔 위치(diff 패널과 같은 고르기).
-    const seen = (e.props as { scroll?: { offset: number; bodyRows: number } }).scroll
+    const toggleSource = () => void update($, previewSource, isOn => !isOn).catch(() => undefined)
     // 머리 줄: 이름(·댓글 수)과 버튼이 한 줄에 안 들어가면 버튼을 다음 줄로. 버튼 묶음은 줄어들지 않아,
     // 한 줄에 두면 마지막 버튼이 한 칸 폭으로 눌려 글자마다 세로로 접혔다(0.81.0).
     const buttons = [
@@ -5195,32 +5191,28 @@ export const register: Register = (on, options) => {
     const buttonsWidth = buttons.reduce((sum, label) => sum + 3 + cellWidth(label), 0) + 2 * (buttons.length - 1)
     const nameWidth = cellWidth(previewName(file.path)) + (noted > 0 ? 1 + cellWidth(`✎ ${noted}`) : 0)
     const isTwoRows = nameWidth + 2 + buttonsWidth > columns - 1
-    const sourceWindow = async (): Promise<SourceWindow> => {
-      const kept = await read($, previewWindow)
-      const top = jumpsTop(PREVIEW_PANE) + 3 + (isTwoRows ? 1 : 0)
-      if (seen && seen.bodyRows > 0 && (kept.bodyRows === 0 || seen.bodyRows !== kept.bodyRows || Math.abs(seen.offset - kept.offset) * 2 > seen.bodyRows)) return { ...seen, top }
-      if (kept.bodyRows > 0) return { ...kept, top }
-      return { offset: paneOffsets.get(PREVIEW_PANE) ?? 0, bodyRows: DIFF_BODY_GUESS, top }
-    }
-    const window = isSource ? await sourceWindow() : null
-    // 그려진 보기: 트리는 문단마다 요소가 많아 휠 한 칸 비용이 문서 길이만큼 는다. 창 위아래 반 화면 넘게까지만 그린다.
-    // 엔진은 굴릴 때마다 새 창 위치로 이 훅을 다시 부르므로 위치를 atom 에 적지 않는다(적으면 한 번 더 그려 짧은 문서가 두 배 무거웠다).
-    // 위치는 반 화면 단위로 끊어, 그 안에서 굴리는 동안은 같은 트리를 그린다.
-    // 창을 모르는 곳(테스트 하네스)과 높이 어림이 어긋난 문서는 전부 그린다.
-    const rendered = () => {
+    // 휠 한 칸마다 엔진이 트리를 통째로 다시 받아, 다 그리면 비용이 문서 길이만큼 는다: 창 둘레만 그리고(paneSpan),
+    // 같은 구간에서 굴리는 동안은 만든 본문을 다시 쓴다.
+    const isDrafting = draft?.patch === previewPatchKey(file.path)
+    const span = spanOf(PREVIEW_PANE, (e.props as { scroll?: { offset: number; bodyRows: number } }).scroll, isDrafting)
+    const top = jumpsTop(PREVIEW_PANE) + 3 + (isTwoRows ? 1 : 0)
+    const drawBody = () => {
       const sizes = heightsOf(text, `${columns}|${face?.bubble ?? ''}`)
-      const half = Math.max(1, Math.ceil((seen?.bodyRows ?? 0) / 2))
-      const view =
-        seen && seen.bodyRows > 0 && sizes.isExact
-          ? { offset: Math.floor(seen.offset / half) * half, bodyRows: seen.bodyRows + half, margin: half, top: jumpsTop(PREVIEW_PANE) + 3 + (isTwoRows ? 1 : 0), heights: sizes.heights }
-          : undefined
+      // 창을 모르는 곳(테스트 하네스)과 높이 어림이 어긋난 문서는 전부 그린다. 원문 줄 보기는 높이가 정해져 있어 어림하지 않는다.
+      const view = span && sizes.isExact ? { ...span, top, heights: sizes.heights } : undefined
+      const place = isSource ? (span ?? { offset: paneOffsets.get(PREVIEW_PANE) ?? 0, bodyRows: DIFF_BODY_GUESS, margin: DIFF_BODY_GUESS }) : view && span
       // 댓글을 쓰는 동안은 입력칸이 그때그때의 글을 들고 있어야 해서 다시 쓰지 않는다.
       const mine = comments.filter(comment => comment.patch === previewPatchKey(file.path))
-      const place = view && [view.offset, view.bodyRows, view.top]
-      const key = draft?.patch === previewPatchKey(file.path) ? null : JSON.stringify([file.path, columns, face?.bubble, T.previewComment, place, mine])
+      const key = isDrafting ? null : JSON.stringify([file.path, isSource, columns, face?.bubble, diffColors, T.previewComment, place, top, mine])
       if (key !== null && previewBody?.key === key && previewBody.text === text) return previewBody.node
+      const node = keepRows(isSource && place ? previewSourceView($, els, file, text, columns - 1, draft, comments, place, top, face?.bubble) : rendered(view))
+      // 버려진 그리기의 $ 는 호출이 취소되므로, 그 $ 를 쥔 버튼은 남기지 않는다.
+      previewBody = key === null || next.signal.aborted ? null : { text, key, node }
+      return node
+    }
+    const rendered = (view: MarkdownView | undefined) => {
       const { notes, stale } = previewNotes($, els, file, text, draft, comments, columns, view, face?.bubble)
-      const node = keepRows(
+      return (
         <Box flexDirection="column">
           {renderMarkdown(text, els, { ...COLORS, ...(face ? { codeBg: face.bubble } : {}) }, columns - 1, {
             document: true,
@@ -5229,11 +5221,8 @@ export const register: Register = (on, options) => {
           })}
           {stale.length > 0 && <Box height={1} />}
           {stale}
-        </Box>,
+        </Box>
       )
-      // 버려진 그리기의 $ 는 호출이 취소되므로, 그 $ 를 쥔 버튼은 남기지 않는다.
-      previewBody = key === null || next.signal.aborted ? null : { text, key, node }
-      return node
     }
     const buttonRow = (
       <Box key="preview-buttons" columnGap={2} flexShrink={0}>
@@ -5266,10 +5255,8 @@ export const register: Register = (on, options) => {
         <Box marginTop={1} flexDirection="column">
           {file.error !== undefined ? (
             <Text color={COLORS.danger}>{T.previewUnreadable(file.error)}</Text>
-          ) : window ? (
-            previewSourceView($, els, file, text, columns - 1, draft, comments, window, face?.bubble)
           ) : (
-            rendered()
+            drawBody()
           )}
         </Box>
         {isCut && (
@@ -5322,10 +5309,8 @@ export const register: Register = (on, options) => {
     ))
   })
 
-  // diff 패널 창이 움직이면(휠·스크롤 키·openDiffAt 의 스크롤) 위치를 적어 그 앞뒤만 다시 그린다.
-  // 그려 둔 범위는 창 앞뒤로 한 화면씩 남으므로, 적어 둔 위치에서 반 화면 안쪽으로 움직이는 동안은 다시 그리지 않는다
-  // (휠 대부분은 엔진이 창만 옮긴다). 다시 그리기는 기다리지 않는다: 옮긴 창은 이미 그려 둔 줄 위에 있다.
-  // 모든 패널의 위치도 적어 두고(/desk-fold 가 접을 때 가져간다), 다시 편 뒤 첫 스크롤은 적어 둔 위치로 바꾼다.
+  // 패널 창이 움직이면 엔진이 그 패널의 그리기 훅을 새 위치(props.scroll)로 다시 부른다. 여기서는 위치만 적어 둔다:
+  // /desk-fold 가 접을 때 가져가고, 다시 편 뒤 첫 스크롤은 적어 둔 위치로 바꾼다.
   on('ui.scroll', { component: 'Pane' }, async ($, e, next) => {
     if (!DESK_PANES.has(e.requestId)) return next(e)
     // 막대 손잡이 크기에 쓰는 트리 높이(jumps.tsx): 엔진은 이때만 알려 준다.
@@ -5341,21 +5326,15 @@ export const register: Register = (on, options) => {
     // 사람이 끝까지 내리면 'end' 로 옮겨 둔다: 엔진이 다음 움직임까지 끝을 따라간다.
     if (e.requestId === ACTIVITY_PANE && e.origin.kind === 'person' && reachesEnd({ ...e, offset: asked.offset })) void scrollPane($, { in: ACTIVITY_PANE, to: 'end' })
     paneOffsets.set(e.requestId, asked.offset)
-    // 창이 반 화면 넘게 움직였을 때만 적어 다시 그린다(그 사이는 엔진이 옮긴다).
-    const follow = (w: { offset: number; bodyRows: number }) =>
-      w.bodyRows === e.bodyRows && Math.abs(w.offset - asked.offset) * 2 <= e.bodyRows ? w : { offset: asked.offset, bodyRows: e.bodyRows }
-    if (e.requestId === PANE) void update($, diffWindow, follow).catch(() => undefined)
-    // 미리보기는 원문 줄 보기일 때만: 그려진 보기는 그릴 때 받은 위치를 쓴다.
-    if (e.requestId === PREVIEW_PANE && (await read($, previewSource))) void update($, previewWindow, follow).catch(() => undefined)
     return moved
   })
 
   // 우측 diff 패널: 파일별 +/− 요약과 헌크.
-  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
     // 이 패널은 /desk-diff 로만 열리고 터미널에서 그린다.
     const els = $.ui.resolve(e) as Els
     const { Box, Text, Button, Code, Input } = els
-    const [uncommitted, view, armed, info, edits, home, face, window, draft, comments, gaps, filter, isWrapped] = await Promise.all([
+    const [uncommitted, view, armed, info, edits, home, face, draft, comments, gaps, filter, isWrapped] = await Promise.all([
       read($, diff),
       read($, diffView),
       read($, open),
@@ -5363,7 +5342,6 @@ export const register: Register = (on, options) => {
       read($, sessionEdits),
       $.env.get('HOME').catch(() => undefined),
       read($, surface),
-      read($, diffWindow),
       read($, commentDraft),
       read($, lineComments),
       read($, diffGaps),
@@ -5373,14 +5351,24 @@ export const register: Register = (on, options) => {
     diffDrawnFolds = armed
     // 패널 몸통 폭: viewport.columns 는 패널 폭이 아니다(구분선을 끌면 어긋나 단어 강조 조각이 일찍 잘렸다).
     const columns = (e.props as { bodyColumns?: number }).bodyColumns ?? e.viewport?.columns ?? 80
-    // 그릴 범위는 ui.scroll 이 적어 둔 창으로 정하되, 엔진이 이번에 알려 준 창(props.scroll)이 그보다 반 화면 넘게
-    // 떨어졌거나 높이가 다르면 그것을 쓴다. 스크롤 없이 창이 바뀌는 때(터미널 크기·원격 접속 해상도)에는 ui.scroll 이
-    // 불리지 않아, 적어 둔 창만 보면 늘어난 아래쪽이 스크롤할 때까지 비었다.
+    // 그릴 범위는 엔진이 이번에 알려 준 창(props.scroll)으로 정한다. 아직 모르면(막 연 패널) 적어 둔 위치에서 한 화면으로 친다.
     const seen = (e.props as { scroll?: { offset: number; bodyRows: number } }).scroll
     // 플러그인의 $.ui.scroll 은 ui.scroll 을 거치지 않아(2.1.304) 위치를 적지 못한다. 그린 창으로 적는다.
     if (seen && seen.bodyRows > 0) paneOffsets.set(PANE, seen.offset)
-    const shown =
-      seen && seen.bodyRows > 0 && (seen.bodyRows !== window.bodyRows || Math.abs(seen.offset - window.offset) * 2 > seen.bodyRows) ? seen : window
+    const span = spanOf(PANE, seen, draft !== null) ?? { offset: paneOffsets.get(PANE) ?? 0, bodyRows: DIFF_BODY_GUESS, margin: DIFF_BODY_GUESS }
+    // 긴 패널은 withJumps 가 트리 위에 한 줄을 더해, 트리 안 파일 머리 위치가 창 위치보다 그만큼 앞선다.
+    const place = (tree: JSX.Element) => {
+      const drawn = paneJumps($, els, e, tree)
+      diffTop = jumpsTop(e.requestId)
+      return drawn
+    }
+    // 굴리기만 했으면(그리는 데 쓰는 값이 모두 같고 같은 구간) 만든 트리를 다시 쓴다. 댓글을 쓰는 동안은 입력칸이
+    // 그때그때의 글(draftText)을 들고 있어야 해서 다시 쓰지 않는다.
+    const inputs = [span, columns, uncommitted, view, armed, info, edits, home, face, diffColors, comments, gaps, filter, isWrapped, diffJump, T.changesTitle]
+    if (draft === null && diffTree && sameValue(diffTree.inputs, inputs)) {
+      diffHeads = diffTree.heads
+      return place(diffTree.tree)
+    }
     const allFiles = view.scope === 'branch' ? view.files : uncommitted
     // 커밋 안 한 변경에는 git 이 못 보는 저장소 밖 편집을 세션 기록으로 덧붙인다.
     const allOutside = view.scope === 'uncommitted' ? outsideEdits(edits, info) : []
@@ -5637,7 +5625,7 @@ export const register: Register = (on, options) => {
       const tree = virtualDiff({
         els,
         palette: diffColors,
-        window: shown,
+        span,
         columns,
         wrap: isWrapped === true,
         head,
@@ -5687,10 +5675,9 @@ export const register: Register = (on, options) => {
           commentRow: (key, comment, pad) => commentNoteRow($, els, key, comment, pad),
         },
       })
-      // 긴 패널은 withJumps 가 트리 위에 한 줄을 더해, 트리 안 파일 머리 위치가 창 위치보다 그만큼 앞선다.
-      const drawn = paneJumps($, els, e, tree)
-      diffTop = jumpsTop(e.requestId)
-      return drawn
+      // 버려진 그리기의 $ 는 호출이 취소되므로, 그 $ 를 쥔 버튼은 남기지 않는다.
+      diffTree = draft !== null || next.signal.aborted ? null : { inputs, tree: keepRows(tree), heads: diffHeads }
+      return place(tree)
     }
 
     // 테마를 모를 때(엔진 diff): 이전·다음 파일은 없다(머리 띠 자리를 셈하지 않는다).

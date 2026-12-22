@@ -9,8 +9,9 @@ import { cellWidth, codeSource, columnWidths, inlineWidth, parseBlocks, parseInl
 import { previewOf, previewPatchKey, sourcePatch } from '../hooks/preview'
 import { commentContext, isStale } from '../hooks/comments'
 import { previewHtml } from '../hooks/preview-html'
-import { keepRows, scrollBar, treeRows } from '../hooks/jumps'
-import { blockHeight, diffBlocks, diffPalette, diffRows, gutterWidth, isTruecolor, openGaps, parseHunks, rowHeight, windowPlan, wordSpan, WRAP_ROWS, wrapLine } from '../hooks/diffview'
+import { clampSpan, draftSpan, keepRows, paneSpan, scrollBar, treeRows } from '../hooks/jumps'
+import { sameValue } from '../hooks/same'
+import { blockHeight, blocksCutAt, diffBlocks, diffPalette, diffRows, gutterWidth, isTruecolor, openGaps, parseHunks, rowHeight, windowPlan, wordSpan, WRAP_ROWS, wrapLine } from '../hooks/diffview'
 import { branchChoices, matchesPath } from '../hooks/gitview'
 import { advanceSeries, areaRow, brailleLine, bucketMax, cpuTop, formatBytes, orderSessions, procStatOf, sessionFileOf } from '../hooks/monitor'
 import { bandStayMs, currentHead, headAt, isRejectedOutput, quoteDecorations, quoteInto, reachesEnd, selectionIn } from '../hooks/register'
@@ -4145,9 +4146,9 @@ test('desk-plan 이 계획 줄 댓글을 보냈다고 sent 를 쓰면 그 댓글
     const input = (await pane.find({ type: 'Input' })) as { key?: string } | undefined
     await pane.input({ key: input?.key ?? '', text })
   }
-  await comment('src.0.0.p2', '하나를 빼')
+  await comment('src.0.p2', '하나를 빼')
   // 3번 줄 댓글 행이 끼어 4번 줄은 다음 덩어리의 첫 줄
-  await comment('src.1.0.p0', '둘은 그대로')
+  await comment('src.1.p0', '둘은 그대로')
   const ids = (await pane.findAll({ type: 'Button' })).map(button => /^comment-del-(.+)$/.exec(String((button as { key?: unknown }).key))?.[1]).filter((id): id is string => id !== undefined)
   expect(ids).toHaveLength(2)
   await $.tool.call({ tool: 'PlanStub', sent: { ids: [ids[0]], n: 1 } } as never)
@@ -5380,14 +5381,14 @@ describe('미리보기 패널', () => {
     await $.tool.call({ tool: 'mcp__desk-look__preview', path: '/repo/PLAN.md' } as never)
     const pane = await $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'Pane', requestId: 'desk-preview', viewport: VIEWPORT, props: { title: 'PLAN.md', isFocused: true, bodyColumns: 70 } as never })
     // 그려진 보기에는 번호 버튼이 없다
-    expect(await pane.find({ type: 'Button', key: 'src.0.0.p0' })).toBeUndefined()
+    expect(await pane.find({ type: 'Button', key: 'src.0.p0' })).toBeUndefined()
     await pane.press({ key: 'preview-source' })
     expect(await pane.find({ type: 'Button', text: '◫ 그려진 보기' })).toBeDefined()
     expect(JSON.stringify(await pane.drawn())).toContain('2. 만료 30분')
     // 4번 줄(행 3)을 누르고 5번 줄(행 4)로 범위를 넓힌다. 초안 칸이 4번 줄 밑에 끼어 덩어리가 그 줄에서 나뉜다.
-    await pane.press({ key: 'src.0.0.p3' })
+    await pane.press({ key: 'src.0.p3' })
     expect(JSON.stringify(await pane.find({ type: 'Input' }))).toContain('4번 줄')
-    await pane.press({ key: 'src.1.0.p0' })
+    await pane.press({ key: 'src.1.p0' })
     const input = (await pane.find({ type: 'Input' })) as { key?: string } | undefined
     expect(JSON.stringify(input)).toContain('4–5번 줄')
     // 엔진은 칸 글을 패널 폭으로 접어, 칸을 들이거나 옆에 버튼을 두면 글이 첫 줄에서 잘린다:
@@ -5601,30 +5602,38 @@ describe('미리보기 패널', () => {
     expect(await drawn(0)).toContain('바뀐 문단')
   })
 
-  test('원문 줄 보기는 줄 번호 버튼을 창 둘레(위아래 반 화면 더)에만 단다', KO, async ($, on) => {
-    const files: Record<string, string> = { '/repo/LONG.md': Array.from({ length: 800 }, (_, i) => `줄 ${i + 1}`).join('\n') }
+  test('원문 줄 보기는 창 둘레만 그리고(번호 버튼은 보일 수 있는 줄에만) 나머지는 같은 높이의 빈 상자로', KO, async ($, on) => {
+    const files: Record<string, string> = { '/repo/LONG.md': Array.from({ length: 800 }, (_, i) => `줄 ${i + 1}${i % 9 === 0 ? ' 긴 글'.repeat(20) : ''}`).join('\n') }
     docWorld(on, files)
     await $.tool.call({ tool: 'mcp__desk-look__preview', path: '/repo/LONG.md' } as never)
-    const pane = await $.ui.mount({
-      plugin: 'desk-look',
-      surface: 'terminal',
-      component: 'Pane',
-      requestId: 'desk-preview',
-      viewport: VIEWPORT,
-      props: { title: 'LONG.md', isFocused: true, bodyColumns: 70, scroll: { offset: 400, bodyRows: 30 } } as never,
-    })
+    const mount = (offset: number) =>
+      $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'Pane', requestId: 'desk-preview', viewport: VIEWPORT, props: { title: 'LONG.md', isFocused: true, bodyColumns: 70, scroll: { offset, bodyRows: 30 } } as never })
+    const first = await mount(0)
+    await first.press({ key: 'preview-source' })
+    const height = treeRows(await first.drawn(), 70)
+    await first.unmount()
+    for (const offset of [0, 400, height - 30]) {
+      const pane = await mount(offset)
+      const tree = await pane.drawn()
+      const drawn = JSON.stringify(tree)
+      expect(treeRows(tree, 70)).toBe(height)
+      const buttons = (await pane.findAll({ type: 'Button' })).filter(button => /^src\./.test(String((button as { key?: unknown }).key))).length
+      expect(buttons).toBeGreaterThan(20)
+      expect(buttons).toBeLessThan(90)
+      expect(drawn.includes('줄 2\\n')).toBe(offset === 0)
+      expect(drawn.includes('줄 799')).toBe(offset > 400)
+      await pane.unmount()
+    }
+  })
+
+  test('아래를 보던 중 문서가 짧아져 창이 끝을 넘어도 끝부분을 그린다(두 보기 모두, 0.87.0 은 빈 화면이었다)', KO, async ($, on) => {
+    docWorld(on, { '/repo/SHORT.md': Array.from({ length: 60 }, (_, i) => `문단${i + 1}`).join('\n\n') })
+    await $.tool.call({ tool: 'mcp__desk-look__preview', path: '/repo/SHORT.md' } as never)
+    const pane = await $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'Pane', requestId: 'desk-preview', viewport: VIEWPORT, props: { title: 'SHORT.md', isFocused: true, bodyColumns: 70, scroll: { offset: 1200, bodyRows: 30 } } as never })
+    const seen = async () => ['문단1"', '문단46', '문단60'].map(async text => JSON.stringify(await pane.drawn()).includes(text))
+    expect(await Promise.all(await seen())).toEqual([false, true, true])
     await pane.press({ key: 'preview-source' })
-    // 줄 번호는 모두 그리되(번호 글자), 버튼은 창 둘레 덩어리에만
-    const numbers = (await pane.findAll({ type: 'Button' }))
-      .map(button => /^src\.0\.(\d+)\.p(\d+)$/.exec(String((button as { key?: unknown }).key)))
-      .filter((match): match is RegExpExecArray => match !== null)
-      .map(match => Number(match[1]) * 16 + Number(match[2]) + 1)
-    expect(numbers.length).toBeGreaterThan(30)
-    expect(numbers.length).toBeLessThan(120)
-    expect(Math.min(...numbers)).toBeGreaterThan(300)
-    expect(numbers).toContain(400)
-    // 버튼 없는 덩어리도 글은 그린다
-    expect(JSON.stringify(await pane.drawn())).toContain('줄 1\\n줄 2')
+    expect(await Promise.all(await seen())).toEqual([false, true, true])
     await pane.unmount()
   })
 
@@ -5853,6 +5862,89 @@ describe('데스크톱 모양 diff', () => {
     expect(drawn).toContain(150)
     // 그린 행과 건너뛴 칸의 높이 합은 늘 전체와 같다
     expect(steps.reduce((sum, step) => sum + ('skip' in step ? step.skip : 1), 0)).toBe(200)
+  })
+
+  test('순수 함수: 그릴 구간은 반 화면 단위, 끝을 넘으면 깎고, 덩어리 나누기는 기억하고, 값 비교는 속까지', KO, async () => {
+    // 같은 구간 안에서는 같은 값, 어디로 굴려도 보이는 줄이 구간에 든다
+    expect(paneSpan({ offset: 0, bodyRows: 31 })).toEqual({ offset: 0, bodyRows: 47, margin: 16 })
+    for (let offset = 0; offset < 100; offset++) {
+      const span = paneSpan({ offset, bodyRows: 31 })
+      expect(span !== null && span.offset <= offset && offset + 31 <= span.offset + span.bodyRows).toBe(true)
+      expect(span).toEqual(paneSpan({ offset: Math.floor(offset / 16) * 16, bodyRows: 31 }))
+    }
+    expect([paneSpan(undefined), paneSpan({ offset: 5, bodyRows: 0 })]).toEqual([null, null])
+    // 댓글을 쓰는 동안은 반 화면(16줄)까지 어느 쪽으로 굴려도 같은 구간, 넘으면 새로
+    const held = draftSpan({ offset: 100, bodyRows: 31 }, null)
+    expect(held).toEqual({ offset: 84, bodyRows: 63, margin: 16 })
+    for (const offset of [84, 99, 116]) expect(draftSpan({ offset, bodyRows: 31 }, held)).toBe(held)
+    for (const offset of [83, 117]) expect(draftSpan({ offset, bodyRows: 31 }, held)).toEqual({ offset: offset - 16, bodyRows: 63, margin: 16 })
+    expect([draftSpan({ offset: 100, bodyRows: 40 }, held)?.bodyRows, draftSpan(undefined, held)]).toEqual([80, null])
+    expect([clampSpan(10, 30, 100), clampSpan(500, 30, 100), clampSpan(5, 30, 20)]).toEqual([10, 70, 0])
+    // margin 을 주면 그만큼만 더 그린다
+    const steps = windowPlan(Array.from({ length: 200 }, () => ({ height: 1 })), 100, 10, 3)
+    expect(steps).toEqual([{ skip: 97 }, ...Array.from({ length: 16 }, (_, i) => ({ draw: 97 + i })), { skip: 87 }])
+    const rows = diffRows(parseHunks(['@@ -1,0 +1,20 @@', ...Array.from({ length: 20 }, (_, i) => `+l${i}`)].join('\n')))
+    const blocks = diffBlocks(rows)
+    expect(blocksCutAt(rows, blocks, [])).toBe(blocks)
+    const cut = blocksCutAt(rows, blocks, [4])
+    expect(cut.map(block => (block.kind === 'lines' ? block.lines.length : 0))).toEqual([5, 15])
+    expect(blocksCutAt(rows, blocks, [4])).toBe(cut)
+    expect(blocksCutAt(rows, blocks, [4, 19]).map(block => (block.kind === 'lines' ? block.lines.length : 0))).toEqual([5, 15])
+    expect(sameValue([{ a: [1, null], b: undefined }], [{ a: [1, null], b: undefined }])).toBe(true)
+    for (const [a, b] of [[{ a: 1 }, { a: 2 }], [{ a: undefined }, { b: undefined }], [[1], [1, 2]], [[], {}], [null, {}], [{ a: { b: 'x' } }, { a: { b: 'y' } }]]) expect(sameValue(a, b)).toBe(false)
+  })
+
+  test('diff 패널: 굴리면 만든 트리를 다시 쓰고, 그 버튼·댓글 글·끝을 넘은 창도 맞는다', KO, async ($, on) => {
+    lightTheme(on)
+    on('process.run', (($: unknown, e: { argv: string[] }) => {
+      const stdout = e.argv.includes('--show-toplevel') ? '/repo\n' : e.argv[1] === 'diff' && e.argv[2] === 'HEAD' ? THEMED_PATCH : e.argv.includes('--abbrev-ref') ? 'main\n' : ''
+      return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    }) as never)
+    on('ui.open', () => ({ value: { isPlaced: true } }))
+    on('clock.now', () => ({ value: 0 }))
+    await $.prompt.submit({ text: '테마', origin: { kind: 'composer' }, wait: false } as never)
+    await $.command.run({ command: 'desk-diff', args: '' } as never)
+    const mount = (offset: number) =>
+      $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'Pane', requestId: 'desk-diff', viewport: VIEWPORT, props: { title: '변경 사항', isFocused: true, bodyColumns: 80, scroll: { offset, bodyRows: 30 } } as never })
+    const drawn = async (offset: number) => {
+      const pane = await mount(offset)
+      const tree = JSON.stringify(await pane.drawn())
+      await pane.unmount()
+      return tree
+    }
+    const opening = await mount(0)
+    await openAll(opening)
+    await opening.unmount()
+    const far = await drawn(300)
+    expect(far).not.toContain('line 0\\n')
+    expect(far).toContain('line 300')
+    // 창이 끝을 넘으면 끝부분을 그린다
+    expect(await drawn(5000)).toContain('line 599')
+    // 다시 쓴 트리의 번호 버튼으로 댓글을 연다. 치던 글은 굴려도 남는다
+    await drawn(300)
+    const reused = await mount(303)
+    const number = (await reused.findAll({ type: 'Button' })).map(button => String((button as { key?: unknown }).key)).find(key => /^d-big\.ts\.\d+\.p\d+$/.test(key))
+    await reused.press({ key: number ?? '' })
+    const input = (await reused.find({ type: 'Input' })) as { key?: string } | undefined
+    await reused.input({ key: input?.key ?? '', text: '치던 글', kind: 'change' })
+    await reused.unmount()
+    expect(await drawn(304)).toContain('치던 글')
+    // 쓰는 동안은 반 화면까지 굴려도 번호 버튼이 그대로다(바뀌면 엔진이 입력칸의 초점을 놓친다)
+    const numbers = async (offset: number) => {
+      const pane = await mount(offset)
+      const keys = (await pane.findAll({ type: 'Button' })).map(button => String((button as { key?: unknown }).key)).join()
+      await pane.unmount()
+      return keys
+    }
+    const kept = await numbers(303)
+    expect(await numbers(318)).toBe(kept)
+    expect(await numbers(289)).toBe(kept)
+    expect(await numbers(360)).not.toBe(kept)
+    // 접으면 바로 바뀐다
+    const folding = await mount(0)
+    await folding.press({ key: 'fold-big.ts' })
+    expect(JSON.stringify(await folding.drawn())).not.toContain('line 0')
+    await folding.unmount()
   })
 
   test('같은 종류로 이어진 줄은 덩어리 하나로, 단어 강조 줄은 홀로, 덩어리는 16줄까지', KO, async () => {

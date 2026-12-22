@@ -194,6 +194,29 @@ export function wrapRows(line: string, columns: number): number {
   return rows
 }
 
+// 창 둘레만 그리는 패널이 그릴 구간. 엔진은 굴릴 때마다 새 위치로 그리기 훅을 다시 부르므로(props.scroll) 위치를 따로
+// 적지 않는다. 위치를 반 화면 단위로 끊어, 그 안에서 굴리는 동안은 구간이 같아 만든 트리를 다시 쓸 수 있다.
+// [offset, offset + bodyRows) 는 그 구간 안 어디로 굴려도 보일 수 있는 줄, margin 은 그 위아래로 더 그려 둘 줄.
+export type PaneSpan = { offset: number; bodyRows: number; margin: number }
+export function paneSpan(scroll: { offset: number; bodyRows: number } | undefined): PaneSpan | null {
+  if (!scroll || scroll.bodyRows <= 0) return null
+  const half = Math.ceil(scroll.bodyRows / 2)
+  return { offset: Math.floor(scroll.offset / half) * half, bodyRows: scroll.bodyRows + half, margin: half }
+}
+
+// 댓글을 쓰는 동안의 구간. 입력칸보다 앞에 있는 버튼이 바뀌면 엔진이 입력칸의 초점을 놓쳐, 이어 친 Enter 가 다른 버튼을
+// 누른다. 그래서 창이 위아래로 반 화면 움직일 때까지는 앞서 정한 구간(held)을 그대로 둔다.
+export function draftSpan(scroll: { offset: number; bodyRows: number } | undefined, held: PaneSpan | null): PaneSpan | null {
+  if (!scroll || scroll.bodyRows <= 0) return null
+  const half = Math.ceil(scroll.bodyRows / 2)
+  const bodyRows = scroll.bodyRows + 2 * half
+  if (held?.bodyRows === bodyRows && scroll.offset >= held.offset && scroll.offset <= held.offset + 2 * half) return held
+  return { offset: scroll.offset - half, bodyRows, margin: half }
+}
+
+// 내용이 줄어 창이 끝을 넘으면 엔진은 다시 묻지 않고 창을 끝으로 깎는다. 그 자리를 미리 그리게 구간도 깎는다.
+export const clampSpan = (offset: number, bodyRows: number, total: number) => Math.max(0, Math.min(offset, total - bodyRows))
+
 // 트리가 차지할 줄 수 어림(Yoga 를 흉내 낸 대강): 세로 Box 는 자식 합과 간격, 가로 Box 는 가장 높은 자식,
 // 높이가 정해진 Box 는 그 높이, 절대 위치·숨긴 Box 는 0, 글은 폭으로 나눠 접는다.
 // keepRows 로 맡긴 덩어리는 같은 폭이면 다시 세지 않는다: 같은 트리를 굴릴 때마다 다시 내는 패널에서
