@@ -17,6 +17,12 @@ export const isPrivate = (path: string) => /(^|\/)\.claude\//.test(path)
 
 export const fileName = (path: string) => path.split('/').pop() || path
 
+// 턴 끝 줄의 ✎ 칩이 펼치는 Claude 의 답변: 파일이 아니라 그 턴의 카드(turnCards)에 든 글이다. 경로 자리에 턴을 가리키는 이름을 넣어
+// 문서 줄 댓글(patch 키·초안·보내기)을 그대로 쓴다. 문서 경로는 실제 경로(절대 경로)라 겹치지 않는다.
+const ANSWER = 'answer:'
+export const answerPath = (durationMs: number) => `${ANSWER}${durationMs}`
+export const isAnswer = (path: string) => path.startsWith(ANSWER)
+
 // 행이 다룬 문서: 성공한 Write·Edit 의 file_path, preview 도구의 path.
 export function previewOf(call: Pick<RunCall, 'tool' | 'input' | 'isErrored' | 'isRunning'>): string | null {
   if (call.isErrored || call.isRunning) return null

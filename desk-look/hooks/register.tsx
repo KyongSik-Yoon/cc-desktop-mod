@@ -30,7 +30,7 @@ import { LOG_FORMAT, MAX_COMMITS, SCOPES, baseCandidates, branchChoices, matches
 import { T, currentLang, langFromConfig, langSetting, setLang, type Lang } from './i18n'
 import { previewHtml } from './preview-html'
 import { jumpsTop, learnRows, withJumps, type PaneSite } from './jumps'
-import { PREVIEW_PANE, PREVIEW_ROOM, PREVIEW_TOOL, fileName, isDocComment, isMarkdown, isPrivate, previewOf, previewPatchKey, previewTool, sourceLines, sourcePatch } from './preview'
+import { PREVIEW_PANE, PREVIEW_ROOM, PREVIEW_TOOL, answerPath, fileName, isAnswer, isDocComment, isMarkdown, isPrivate, previewOf, previewPatchKey, previewTool, sourceLines, sourcePatch } from './preview'
 
 export { cellWidth } from './markdown'
 
@@ -1122,23 +1122,37 @@ const OUTSIDE_GROUP = 'group:outside'
 // 문서를 읽어 미리보기 상태에 둔다. 경로는 실제 경로로 바꿔 둬서 나중에 다른 모양의 경로로 온 편집도 같은 문서로 안다.
 // 못 읽으면 던지지 않고 사유를 담는다.
 async function loadPreview($: EngineInterface, asked: string): Promise<PreviewFile> {
-  const path = await $.fs.stat(asked, { resolve: true }).then(
-    stat => stat.realPath ?? asked,
-    () => asked,
-  )
-  const file: PreviewFile = await $.fs.read(path).then(
-    text => ({ path, text }),
-    (error: unknown) => ({ path, text: '', error: error instanceof Error ? error.message : String(error) }),
-  )
   const before = await read($, previewFile)
+  const path = isAnswer(asked)
+    ? asked
+    : await $.fs.stat(asked, { resolve: true }).then(
+        stat => stat.realPath ?? asked,
+        () => asked,
+      )
+  const file: PreviewFile = isAnswer(asked)
+    ? await readAnswer($, asked, before)
+    : await $.fs.read(path).then(
+        text => ({ path, text }),
+        (error: unknown) => ({ path, text: '', error: error instanceof Error ? error.message : String(error) }),
+      )
   if (before?.path !== path) await Promise.all([update($, previewSource, () => false), update($, previewWindow, () => ({ offset: 0, bodyRows: 0 }))])
   await update($, previewFile, () => file)
   return file
 }
 
+// 답변은 그 턴의 카드에서 읽는다. 카드가 밀려났어도(TURN_CARDS) 패널에 펼쳐 둔 답변이면 그대로 쓴다.
+async function readAnswer($: EngineInterface, path: string, shown: PreviewFile | null): Promise<PreviewFile> {
+  const text = (await read($, turnCards)).findLast(card => answerPath(card.durationMs) === path)?.text
+  if (text) return { path, text }
+  return shown?.path === path ? shown : { path, text: '', error: T.answerGone }
+}
+
+// 패널 제목·머리에 보이는 이름.
+const previewName = (path: string) => (isAnswer(path) ? T.previewAnswer : fileName(path))
+
 async function openPreview($: EngineInterface, path: string, focus = false) {
   const file = await loadPreview($, path)
-  const opened = await $.ui.open({ ...(await paneLook($)), id: PREVIEW_PANE, title: fileName(file.path), ...(focus ? { focus: true as const } : {}) })
+  const opened = await $.ui.open({ ...(await paneLook($)), id: PREVIEW_PANE, title: previewName(file.path), ...(focus ? { focus: true as const } : {}) })
   return { file, isPlaced: opened.isPlaced }
 }
 
@@ -1531,7 +1545,7 @@ async function clearComment($: EngineInterface) {
 // 초안 입력칸이 있는 패널(diff 패널, 문서 줄이면 미리보기 패널)을 키를 가진 채 열고 칸으로 간다.
 async function focusDraft($: EngineInterface, draft: CommentDraft) {
   const id = isDocComment(draft) ? PREVIEW_PANE : PANE
-  await $.ui.open({ ...(await paneLook($)), id, title: id === PANE ? T.paneChanges : fileName(draft.path), focus: true })
+  await $.ui.open({ ...(await paneLook($)), id, title: id === PANE ? T.paneChanges : previewName(draft.path), focus: true })
   await $.ui.focus({ requestId: id, key: draftInputKey(draft) }).catch(() => undefined)
 }
 
@@ -4100,7 +4114,7 @@ export const register: Register = (on, options) => {
     const asked = e.args.trim() || (await read($, previewFile))?.path
     if (!asked) return { text: T.previewNothing }
     const { file } = await openPreview($, asked, true)
-    return { text: file.error === undefined ? T.previewOpened(fileName(file.path)) : T.previewUnreadable(file.error) }
+    return { text: file.error === undefined ? T.previewOpened(previewName(file.path)) : T.previewUnreadable(file.error) }
   })
 
   on('tool.call', { tool: PREVIEW_TOOL }, async ($, e) => {
@@ -4646,6 +4660,10 @@ export const register: Register = (on, options) => {
           />
         )}
         <Button key={`quote-turn-${card.durationMs}`} plain dimColor label="❝ quote" onPress={() => void quoteSelection($, answer)} />
+        {/* 그 답변을 미리보기 패널의 원문 줄 보기로: 문서처럼 줄 번호를 눌러 댓글을 달고 다음 프롬프트에 같이 보낸다 */}
+        {answer !== '' && (
+          <Button key={`comment-turn-${card.durationMs}`} plain dimColor label="✎ comment" onPress={() => void openDocComments($, answerPath(card.durationMs)).catch(() => undefined)} />
+        )}
       </Box>
     )
     // 진행 띠를 띄운 긴 턴의 셈: 엔진 줄에는 덧붙일 자리가 없어 그 아래 흐린 한 줄로.
@@ -5091,7 +5109,7 @@ export const register: Register = (on, options) => {
       if (file === null) return <Text dimColor>{T.previewNothing}</Text>
       return (
         <Box flexDirection="column">
-          <Text dimColor>{file.path}</Text>
+          <Text dimColor>{isAnswer(file.path) ? T.previewAnswer : file.path}</Text>
           {file.error !== undefined ? <Text>{T.previewUnreadable(file.error)}</Text> : <Markdown text={file.text.slice(0, PREVIEW_ROOM)} />}
         </Box>
       )
@@ -5103,6 +5121,8 @@ export const register: Register = (on, options) => {
     const columns = (e.props as { bodyColumns?: number }).bodyColumns ?? e.viewport?.columns ?? 80
     const isCut = file.text.length > PREVIEW_ROOM
     const text = isCut ? file.text.slice(0, PREVIEW_ROOM) : file.text
+    // 답변은 파일이 아니라 폴더도, 다시 읽기·변경 보기·브라우저도 없다.
+    const isFile = !isAnswer(file.path)
     const folder = file.path.slice(0, Math.max(0, file.path.length - fileName(file.path).length - 1))
     const noted = comments.filter(comment => comment.patch === previewPatchKey(file.path)).length
     // 켤 때는 창을 비워, 적어 둔 패널 위치(paneOffsets)에서 다시 시작한다.
@@ -5114,12 +5134,11 @@ export const register: Register = (on, options) => {
     // 한 줄에 두면 마지막 버튼이 한 칸 폭으로 눌려 글자마다 세로로 접혔다(0.81.0).
     const buttons = [
       ...(file.error === undefined ? [isSource ? T.previewRendered : T.previewComment] : []),
-      T.previewReload,
-      T.previewChanges,
-      ...(file.error === undefined ? [T.previewBrowser] : []),
+      ...(isFile ? [T.previewReload, T.previewChanges] : []),
+      ...(isFile && file.error === undefined ? [T.previewBrowser] : []),
     ]
     const buttonsWidth = buttons.reduce((sum, label) => sum + 3 + cellWidth(label), 0) + 2 * (buttons.length - 1)
-    const nameWidth = cellWidth(fileName(file.path)) + (noted > 0 ? 1 + cellWidth(`✎ ${noted}`) : 0)
+    const nameWidth = cellWidth(previewName(file.path)) + (noted > 0 ? 1 + cellWidth(`✎ ${noted}`) : 0)
     const isTwoRows = nameWidth + 2 + buttonsWidth > columns - 1
     const sourceWindow = async (): Promise<SourceWindow> => {
       const kept = await read($, previewWindow)
@@ -5132,9 +5151,9 @@ export const register: Register = (on, options) => {
     const buttonRow = (
       <Box key="preview-buttons" columnGap={2} flexShrink={0}>
         {file.error === undefined && <Button key="preview-source" plain dimColor={!isSource} hotkey="c" label={isSource ? T.previewRendered : T.previewComment} onPress={toggleSource} />}
-        <Button key="preview-reload" plain dimColor hotkey="r" label={T.previewReload} onPress={() => void loadPreview($, file.path).catch(() => undefined)} />
-        <Button key="preview-changes" plain dimColor hotkey="d" label={T.previewChanges} onPress={() => void openDiffAt($, file.path).catch(() => undefined)} />
-        {file.error === undefined && <Button key="preview-browser" plain dimColor hotkey="o" label={T.previewBrowser} onPress={() => void openPreviewInBrowser($, file).catch(() => undefined)} />}
+        {isFile && <Button key="preview-reload" plain dimColor hotkey="r" label={T.previewReload} onPress={() => void loadPreview($, file.path).catch(() => undefined)} />}
+        {isFile && <Button key="preview-changes" plain dimColor hotkey="d" label={T.previewChanges} onPress={() => void openDiffAt($, file.path).catch(() => undefined)} />}
+        {isFile && file.error === undefined && <Button key="preview-browser" plain dimColor hotkey="o" label={T.previewBrowser} onPress={() => void openPreviewInBrowser($, file).catch(() => undefined)} />}
       </Box>
     )
     return paneJumps($, els, e, (
@@ -5142,7 +5161,7 @@ export const register: Register = (on, options) => {
         <Box columnGap={2}>
           <Box flexShrink={0} columnGap={1}>
             <Text color={COLORS.text} weight="semibold">
-              {fileName(file.path)}
+              {previewName(file.path)}
             </Text>
             {/* 이 문서에 단 줄 댓글 수: 다음 프롬프트(계획 카드가 떠 있으면 고쳐 달라는 답)에 같이 간다 */}
             {noted > 0 && <Text color={COLORS.link}>{`✎ ${noted}`}</Text>}
