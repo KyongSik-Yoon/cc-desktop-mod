@@ -242,13 +242,26 @@ export function patchBlocks(patch: string): { rows: DiffRow[]; blocks: DiffBlock
   return made
 }
 
-// 보이는 곳만 그리기: 항목마다 높이가 있을 때, 창(첫 행·보이는 행 수) 앞뒤 한 화면과 always 인 항목만 그리고
+// 댓글을 끼울 줄(cuts, 오름차순)에서 나눈 덩어리. 패치 행마다 마지막 것을 기억한다: 덩어리가 새로 생기면 줄바꿈 높이도
+// 다시 재야 해서, 댓글을 쓰는 동안 굴릴 때마다 문서 전체를 다시 쟀다.
+const cutCache = new WeakMap<DiffRow[], { cuts: string; blocks: DiffBlock[] }>()
+export function blocksCutAt(rows: DiffRow[], blocks: DiffBlock[], cuts: readonly number[]): DiffBlock[] {
+  if (cuts.length === 0) return blocks
+  const key = cuts.join()
+  const hit = cutCache.get(rows)
+  if (hit?.cuts === key) return hit.blocks
+  const made = [...cuts, rows.length - 1].flatMap((cut, index) => diffBlocks(rows.slice(index === 0 ? 0 : (cuts[index - 1] ?? 0) + 1, cut + 1)))
+  cutCache.set(rows, { cuts: key, blocks: made })
+  return made
+}
+
+// 보이는 곳만 그리기: 항목마다 높이가 있을 때, 창(첫 행·보이는 행 수) 앞뒤 margin 행(없으면 한 화면)과 always 인 항목만 그리고
 // 나머지 연달은 항목은 높이를 합친 빈 칸 하나로.
 export type WindowStep = { draw: number } | { skip: number }
 
-export function windowPlan(items: ReadonlyArray<{ height: number; always?: boolean }>, offset: number, bodyRows: number): WindowStep[] {
-  const from = offset - bodyRows
-  const to = offset + 2 * bodyRows
+export function windowPlan(items: ReadonlyArray<{ height: number; always?: boolean }>, offset: number, bodyRows: number, margin = bodyRows): WindowStep[] {
+  const from = offset - margin
+  const to = offset + bodyRows + margin
   const steps: WindowStep[] = []
   let row = 0
   let skipped = 0
