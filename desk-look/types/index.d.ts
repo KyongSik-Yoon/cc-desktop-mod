@@ -108,7 +108,7 @@ export type ActivityState = {
   agents: number
 }
 
-// 미리보기 패널에 열린 문서. 못 읽었으면 error 에 사유.
+// 미리보기 패널에 열린 문서(path 가 answer: 로 시작하면 그 턴의 답변). 못 읽었으면 error 에 사유.
 export type PreviewFile = { path: string; text: string; error?: string }
 
 // 세션 패널 한 줄: ~/.claude/projects 의 기록 파일 하나.

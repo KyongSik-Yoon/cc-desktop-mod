@@ -1,6 +1,6 @@
 {
   "name": "desk-asana",
-  "version": "0.85.4",
+  "version": "0.86.0",
   "engines": {
     "claude-code": ">=2.1.354"
   },

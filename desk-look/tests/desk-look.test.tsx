@@ -5281,7 +5281,7 @@ test('agent.spawn 없이 시작한 에이전트(포크된 스킬)도 활동이 �
 })
 
 // 미리보기 패널: 파일은 /repo 아래에 두고, 쓰기·편집은 files 에 남긴다.
-const docWorld = (on: On, files: Record<string, string>, run: typeof gitStub = gitStub) => {
+const docWorld = (on: On, files: Record<string, string>, run: typeof gitStub = gitStub, answer = '썼어요') => {
   const opened: { id: string; title?: string }[] = []
   on('process.run', run as never)
   on('clock.now', () => ({ value: 0 }))
@@ -5301,7 +5301,7 @@ const docWorld = (on: On, files: Record<string, string>, run: typeof gitStub = g
     if (call.tool === 'Edit' && call.file_path) files[call.file_path] = (files[call.file_path] ?? '').replace(call.old_string ?? '', call.new_string ?? '')
     return { result: 'ok' } as never
   })
-  on('turn.complete', () => ({ text: '썼어요' }) as never)
+  on('turn.complete', () => ({ text: answer }) as never)
   return opened
 }
 const DOC = ['---', 'title: "릴리즈 노트"', 'status: draft', '---', '# 0.23.0', '', '## 바뀐 점', '', '| 항목 | 상태 |', '|---|---|', '| 미리보기 | 완료 |'].join('\n')
@@ -5456,6 +5456,45 @@ describe('미리보기 패널', () => {
     }
     expect(await place(60)).toBe('below')
     expect(await place(140)).toBe('inline')
+  })
+
+  test('턴 끝 줄의 ✎ 칩: 그 턴의 답변을 원문 줄로 열어 줄 댓글을 달고, 다음 프롬프트에 답변 줄로 붙는다', KO, async ($, on) => {
+    const sent: { context?: readonly string[] }[] = []
+    const answer = '**판정**: 맞아요\n\n- 하나\n- 둘'
+    const opened = docWorld(on, {}, gitStub, answer)
+    on('prompt.submit', ($, e) => {
+      sent.push({ context: e.context })
+      return e as never
+    })
+    on('ui.render', { component: 'TurnDuration' }, ($, e) => {
+      const { Text } = $.ui.resolve(e)
+      return <Text>Baked for 3s</Text>
+    })
+    await $.turn.complete({ durationMs: 3000, reason: 'answer', answer, turnId: 't1' } as never)
+    const row = await $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'TurnDuration', viewport: VIEWPORT, props: { word: 'Baked', durationMs: 3000 } })
+    await row.press({ key: 'comment-turn-3000' })
+    await wait(30)
+    expect(opened.at(-1)).toEqual({ id: 'desk-preview', title: 'Claude 의 답변' })
+    const pane = await $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'Pane', requestId: 'desk-preview', viewport: VIEWPORT, props: { title: 'x', isFocused: true, bodyColumns: 70 } as never })
+    // 처음부터 원문 줄 보기이고, 파일에만 있는 버튼은 없다
+    expect(JSON.stringify(await pane.drawn())).toContain('**판정**: 맞아요')
+    for (const key of ['preview-reload', 'preview-changes', 'preview-browser']) expect(await pane.find({ type: 'Button', key })).toBeUndefined()
+    await pane.press({ key: 'src.0.0.p2' })
+    const input = (await pane.find({ type: 'Input' })) as { key?: string } | undefined
+    await pane.input({ key: input?.key ?? '', text: '왜 하나뿐?' })
+    expect(JSON.stringify(await pane.drawn())).toContain('✎ 3')
+    // 다른 턴이 끝나도 펼쳐 둔 답변과 댓글은 그대로
+    await $.turn.complete({ durationMs: 5000, reason: 'answer', answer: '다른 답', turnId: 't2' } as never)
+    expect(JSON.stringify(await pane.drawn())).toContain('✎ 3')
+    await $.prompt.submit({ text: '반영해줘', origin: { kind: 'composer' }, wait: false } as never)
+    const context = sent.at(-1)?.context?.join('\n') ?? ''
+    expect(context).toContain('lines of your own earlier answers')
+    expect(context).toContain('Line 3\n```\n3 - 하나\n```\n왜 하나뿐?')
+    expect(context).not.toContain('answer:')
+    expect(context).not.toContain('lines of a document')
+    expect(JSON.stringify(await pane.drawn())).not.toContain('✎ 3')
+    await pane.unmount()
+    await row.unmount()
   })
 
   test('원문 줄 보기는 줄 번호 버튼을 창 둘레(위아래 반 화면 더)에만 단다', KO, async ($, on) => {

@@ -1,7 +1,7 @@
 import type { CommentDraft, LineComment, LineRef } from '../types'
 import { untab } from './diffview'
 import type { DiffLine, DiffRow } from './diffview'
-import { isDocComment } from './preview'
+import { isAnswer, isDocComment } from './preview'
 
 // diff 줄 댓글: 데스크톱 Code 탭처럼 줄(또는 범위)에 남긴 말을 다음 프롬프트에 보이지 않는 context 로 붙인다.
 // 줄은 패치 안 행 번호가 아니라 종류·옛 번호·새 번호로 기억한다: 파일이 더 바뀌어 행이 밀려도 같은 줄을 찾는다.
@@ -54,10 +54,11 @@ export const draftKey = (draft: CommentDraft) => `comment-input-${refKey(draft.a
 const mark = (line: DiffLine) => (line.kind === ' ' ? ' ' : line.kind)
 
 // 모델이 읽을 블록 하나: 파일:줄, 그 줄들(diff 표시 포함), 댓글. 모델에게 가는 글이라 영어로 둔다.
-// 미리보기 패널의 원문 줄 보기에서 단 댓글(문서 줄)은 diff 표시 없이 파일 줄 번호와 그 줄 원문으로 따로 모은다.
+// 미리보기 패널의 원문 줄 보기에서 단 댓글(문서 줄)은 diff 표시 없이 파일 줄 번호와 그 줄 원문으로, 답변 줄은 또 따로 모은다.
 export function commentContext(comments: ReadonlyArray<LineComment>): string {
   const diffs = comments.filter(comment => !isDocComment(comment))
-  const docs = comments.filter(isDocComment)
+  const docs = comments.filter(comment => isDocComment(comment) && !isAnswer(comment.path))
+  const answers = comments.filter(comment => isDocComment(comment) && isAnswer(comment.path))
   const diffBlocks = diffs.map(comment => `${comment.path}:${rangeLabel(comment.lines)} (${comment.scope})\n\`\`\`diff\n${numbered(comment, true)}\n\`\`\`\n${comment.body}`)
   return [
     ...(diffs.length > 0
@@ -67,6 +68,7 @@ export function commentContext(comments: ReadonlyArray<LineComment>): string {
         ]
       : []),
     ...(docs.length > 0 ? [DOC_COMMENTS_HEAD, ...docs.map(docBlock)] : []),
+    ...(answers.length > 0 ? [ANSWER_COMMENTS_HEAD, ...answers.map(answerBlock)] : []),
   ].join('\n\n')
 }
 
@@ -75,6 +77,12 @@ export const DOC_COMMENTS_HEAD =
 
 // 문서 줄 댓글 하나: 파일:줄, 그 줄 원문, 댓글.
 export const docBlock = (comment: LineComment) => `${comment.path}:${rangeLabel(comment.lines)}\n\`\`\`\n${numbered(comment, false)}\n\`\`\`\n${comment.body}`
+
+const ANSWER_COMMENTS_HEAD =
+  'The user left these comments on lines of your own earlier answers in this conversation, as part of this message. Each comment quotes the Markdown lines of the answer it is about; line numbers count from the start of that answer.'
+
+// 답변 줄 댓글 하나: 파일이 없으니 줄 범위만.
+const answerBlock = (comment: LineComment) => `${comment.lines.length > 1 ? 'Lines' : 'Line'} ${rangeLabel(comment.lines)}\n\`\`\`\n${numbered(comment, false)}\n\`\`\`\n${comment.body}`
 
 // 댓글이 짚은 줄들: 번호를 오른쪽에 맞추고, diff 면 +·- 표시를 둔다.
 function numbered(comment: LineComment, isDiff: boolean): string {

@@ -26,6 +26,8 @@ const ko = {
   // 미리보기 패널의 원문 줄 보기: 문서가 바뀌어 댓글이 짚은 줄 글이 달라졌을 때
   commentStale: '(줄이 바뀜)',
   previewComment: '✎ 줄 댓글',
+  previewAnswer: 'Claude 의 답변',
+  answerGone: '이 답변은 오래되어 더 이상 갖고 있지 않아요',
   previewRendered: '◫ 그려진 보기',
   // 에이전트 패널
   paneAgents: '백그라운드 작업',
@@ -386,6 +388,8 @@ const en: Strings = {
   commentsSent: (count: number) => `Sent ${count} line comment${count === 1 ? '' : 's'} with it`,
   commentStale: '(line changed)',
   previewComment: '✎ comment lines',
+  previewAnswer: "Claude's answer",
+  answerGone: 'this answer is too old to be kept',
   previewRendered: '◫ rendered',
   paneAgents: 'Background tasks',
   cmdAgents: "Open this session's agents, background shells and monitors, like the desktop Background tasks (give a number for that task's details)",
