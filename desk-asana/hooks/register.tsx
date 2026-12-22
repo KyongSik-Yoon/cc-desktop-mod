@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, UiScrollArgs } from 'claude-code'
 
-import type { AsanaDetail, AsanaEdit, AsanaProject, AsanaProjects, AsanaProjectView, AsanaSearch, AsanaServer, AsanaState, AsanaTab, AsanaTask, AsanaUser, AsanaView, FoldedPane } from '../types'
+import type { AsanaDetail, AsanaEdit, AsanaForm, AsanaPick, AsanaProject, AsanaProjects, AsanaProjectView, AsanaSearch, AsanaServer, AsanaState, AsanaTab, AsanaTask, AsanaTaskEdit, AsanaUser, AsanaView, FoldedPane } from '../types'
 import {
   ASANA_API,
   asanaPrompt,
@@ -9,7 +9,10 @@ import {
   keyFieldNames,
   keySearchCalls,
   commentCall,
+  createCall,
+  createdGid,
   dueChip,
+  duePresets,
   findAsanaServer,
   groupTasks,
   listCalls,
@@ -19,15 +22,22 @@ import {
   meCall,
   myGid,
   nextOffset,
+  notesCall,
+  parseDue,
+  patchTask,
   projectsCall,
   projectTasksCall,
   resultData,
   searchCall,
+  sectionsCall,
   storiesCall,
   storyPatch,
+  storyView,
   taskCall,
   toDetail,
+  toNotesHtml,
   toProjects,
+  toSections,
   toStory,
   toTasks,
   toUsers,
@@ -35,7 +45,7 @@ import {
   updateProblem,
   usersCall,
 } from './asana'
-import type { AsanaCall } from './asana'
+import type { AsanaCall, TaskChange } from './asana'
 import { T, langFromConfig, langSetting, setLang } from './i18n'
 import { renderMarkdown } from './shared/markdown'
 import { COLORS, ago, cellWidth, clip, fillPrompt, rowButton, type Els } from './util'
@@ -60,6 +70,9 @@ const asanaProjects = atom({ plugin: 'desk-asana', key: 'asanaProjects' } as con
 const asanaProject = atom({ plugin: 'desk-asana', key: 'asanaProject' } as const, null as AsanaProjectView | null)
 // 댓글 고치기에서 고치는 중인 것.
 const asanaEdit = atom({ plugin: 'desk-asana', key: 'asanaEdit' } as const, null as AsanaEdit | null)
+// 제목·설명 고치기, 새 태스크 칸(떠 있으면 패널은 이것만 그린다).
+const asanaTaskEdit = atom({ plugin: 'desk-asana', key: 'asanaTaskEdit' } as const, null as AsanaTaskEdit | null)
+const asanaForm = atom({ plugin: 'desk-asana', key: 'asanaForm' } as const, null as AsanaForm | null)
 // 펼친 묶음·담당자 확인처럼 켜고 끄는 것.
 const open = atom({ plugin: 'desk-asana', key: 'open' } as const, {} as Record<string, boolean>)
 // desk-look 이 읽는 값: 이 세션에 떠 있음(옮김 안내), /desk-fold 로 접어 둔 패널.
@@ -85,6 +98,14 @@ let asanaMe: string | null = null
 let asanaTokenMe: string | null = null
 let asanaFindText = ''
 let asanaFindRound = 0
+// 고치는 중인 제목·설명, 새 태스크의 제목·설명, 쓰던 날짜와 그 칸들의 키 차례(칸은 Enter 뒤에 비므로 새 키로 다시 그린다).
+let asanaTaskDraft = ''
+let asanaTaskRound = 0
+let asanaNewName = ''
+let asanaNewNotes = ''
+let asanaFormRound = 0
+let asanaDueText = ''
+let asanaDueRound = 0
 
 // 처음 상태가 펼침인 행도 있어서, 지금 보이는 상태를 받아 뒤집는다.
 const toggle = ($: EngineInterface, id: string, shown?: boolean) =>
@@ -271,12 +292,16 @@ async function leaveAsanaTask($: EngineInterface) {
   asanaQuery = ''
   asanaMentions = []
   await update($, asanaUsers, () => null)
+  asanaTaskDraft = ''
+  asanaDueText = ''
   await update($, asanaEdit, () => null)
+  await update($, asanaTaskEdit, () => null)
   await update($, open, state => ({
     ...Object.fromEntries(Object.entries(state).filter(([key]) => !key.startsWith('asana:field:') && !key.startsWith('asana:arm:'))),
     'asana:assign': false,
     'asana:mention': false,
     'asana:status': false,
+    'asana:due': false,
   }))
 }
 
@@ -309,7 +334,6 @@ async function backAsanaTask($: EngineInterface, server: AsanaServer) {
 }
 
 // 다른 태스크를 패널 맨 위에서 보인다. from 은 돌아올 때 나온 하위 태스크: 다 읽은 뒤 그 줄로 옮긴다.
-// 줄은 새 내용이 그려진 뒤에야 찾을 수 있어 몇 번 다시 해 본다(desk-look 의 scrollToFile 과 같다).
 async function goToAsanaTask($: EngineInterface, server: AsanaServer, gid: string, trail: string[], from: string | null) {
   const round = ++asanaNavRound
   await leaveAsanaTask($)
@@ -317,12 +341,22 @@ async function goToAsanaTask($: EngineInterface, server: AsanaServer, gid: strin
   await update($, asanaView, (): AsanaView => ({ gid, status: 'loading', task: null, trail }))
   await scrollPane($, { in: ASANA_PANE, to: 'start' })
   await loadAsanaTask($, server, gid)
-  if (from === null) return
+  if (from !== null) await showAsanaRow($, `asana-sub-${from}`, round)
+}
+
+// 그 줄이 보이게 옮긴다. 줄은 새 내용이 그려진 뒤에야 찾을 수 있어 몇 번 다시 해 본다(desk-look 의 scrollToFile 과 같다). 그사이 다른 태스크로 옮겼으면(round) 그만둔다.
+async function showAsanaRow($: EngineInterface, key: string, round: number) {
   for (let tries = 0; tries < 8 && round === asanaNavRound; tries++) {
-    const moved = await scrollPane($, { in: ASANA_PANE, to: { key: `asana-sub-${from}` }, block: 'center' })
+    const moved = await scrollPane($, { in: ASANA_PANE, to: { key }, block: 'center' })
     if (!moved.deny) return
     await $.clock.sleep(100).catch(() => undefined)
   }
+}
+
+// 버튼을 누른 뒤 입력칸으로 고리를 옮긴다(사람이 옮긴 고리에는 autoFocus 가 듣지 않는다).
+async function focusAsana($: EngineInterface, key: string) {
+  await $.ui.open({ id: ASANA_PANE, title: 'Asana', focus: true })
+  await $.ui.focus({ requestId: ASANA_PANE, key }).catch(() => undefined)
 }
 
 // 빈 글자로 찾으면 검색을 끝내고 내 태스크로 돌아간다. 늦게 온 옛 검색 결과는 버린다.
@@ -460,10 +494,15 @@ async function changeAsanaStatus($: EngineInterface, server: AsanaServer, task: 
   const got = await asanaRest($, `/tasks/${task}?opt_fields=gid`, { method: 'PUT', body: { custom_type_status_option: option } })
   if (!got.ok) return $.ui.toast(T.asanaUpdateFailed(got.error))
   await update($, open, state => ({ ...state, 'asana:status': false }))
+  await reloadAsanaLists($)
+  await openAsanaTask($, server, task)
+}
+
+// 상세에서 바꾼 것이 목록에도 보이게 내 태스크와 펼친 프로젝트를 뒤에서 다시 읽는다.
+async function reloadAsanaLists($: EngineInterface) {
   void refreshAsana($).catch(() => undefined)
   const shown = await read($, asanaProject)
   if (shown) void openAsanaProject($, shown.project).catch(() => undefined)
-  await openAsanaTask($, server, task)
 }
 
 // 사람 찾기 칸은 담당자 바꾸기와 멘션이 함께 쓴다. 한쪽 결과를 다른 쪽에서 누르지 않게 하나만 열고 결과를 비운다.
@@ -501,29 +540,247 @@ async function findAsanaUsers($: EngineInterface, server: AsanaServer, value: st
   await update($, asanaUsers, () => (got.ok ? { query, status: 'ok' as const, users: toUsers(got.data) } : { query, status: 'failed' as const, users: [] }))
 }
 
-// 담당자·드롭다운 필드 바꾸기. 담당자는 다른 사람에게 넘기면 내 목록에서 빠지므로 머지처럼 두 번 눌러야 한다.
-const ASSIGN_ARM_MS = 5000
-
-async function changeAsana($: EngineInterface, server: AsanaServer, task: AsanaDetail, change: { assignee: string; name: string } | { field: string; option: string }) {
-  const got = await callAsana($, server, updateCall(server, task.gid, 'field' in change ? change : { assignee: change.assignee }))
+// 값 하나를 바꾼다. 실패하면 알리고 false. 목록에 보이는 값이면 목록도 다시 읽는다. 상세는 부른 쪽이 칸을 닫은 뒤 다시 읽는다.
+async function changeAsana($: EngineInterface, server: AsanaServer, task: string, change: TaskChange): Promise<boolean> {
+  const got = await callAsana($, server, updateCall(server, task, change))
   const problem = got.ok ? updateProblem(server, got.data) : got.error
   if (problem !== null) {
     $.ui.toast(T.asanaUpdateFailed(problem))
+    return false
+  }
+  if ('field' in change || 'html_notes' in change) return true
+  await update($, asanaSearch, (search): AsanaSearch | null => search && { ...search, tasks: search.tasks.map(item => (item.gid === task ? patchTask(item, change) : item)) })
+  await reloadAsanaLists($)
+  return true
+}
+
+async function changeAsanaField($: EngineInterface, server: AsanaServer, task: string, field: string, option: string) {
+  if (!(await changeAsana($, server, task, { field, option }))) return
+  await update($, open, state => ({ ...state, [`asana:field:${field}`]: false }))
+  await openAsanaTask($, server, task)
+}
+
+async function changeAsanaDone($: EngineInterface, server: AsanaServer, task: string, completed: boolean) {
+  if (!(await changeAsana($, server, task, { completed }))) return
+  $.ui.toast(completed ? T.asanaCompleted : T.asanaReopened)
+  await openAsanaTask($, server, task)
+}
+
+// 마감일 고르기를 펼치면 날짜 칸으로 커서를 옮긴다.
+async function toggleAsanaDue($: EngineInterface) {
+  asanaDueText = ''
+  asanaDueRound++
+  const isOpening = !((await read($, open))['asana:due'] ?? false)
+  await update($, open, state => ({ ...state, 'asana:due': isOpening }))
+  if (isOpening) await focusAsana($, `asana-due-${asanaDueRound}`)
+}
+
+async function changeAsanaDue($: EngineInterface, server: AsanaServer, task: string, dueOn: string | null) {
+  if (!(await changeAsana($, server, task, { due_on: dueOn }))) return
+  $.ui.toast(T.asanaSaved)
+  asanaDueText = ''
+  await update($, open, state => ({ ...state, 'asana:due': false }))
+  await openAsanaTask($, server, task)
+}
+
+// 날짜 칸에서 Enter: 읽을 수 있는 날짜면 그 날짜, 아니면 알리고 쓴 글을 새 칸에 되살린다.
+async function enterAsanaDue($: EngineInterface, value: string, pick: (dueOn: string) => Promise<void>) {
+  if (value.trim() === '') return
+  const dueOn = parseDue(value, localDay(await $.clock.now()))
+  if (dueOn !== null) return pick(dueOn)
+  $.ui.toast(T.asanaDueWrong(value.trim()))
+  asanaDueText = value
+  asanaDueRound++
+  await update($, open, state => ({ ...state }))
+  await focusAsana($, `asana-due-${asanaDueRound}`)
+}
+
+// 제목·설명 고치기를 연다(열려 있으면 닫는다). 설명은 원문(html_notes)을 새로 읽어 고칠 글을 만든다.
+async function startAsanaTaskEdit($: EngineInterface, server: AsanaServer, task: AsanaDetail, what: 'name' | 'notes') {
+  const shown = await read($, asanaTaskEdit)
+  if (shown?.what === what) return update($, asanaTaskEdit, () => null)
+  asanaTaskDraft = what === 'name' ? task.name : ''
+  asanaTaskRound++
+  await update($, asanaTaskEdit, (): AsanaTaskEdit => ({ task: task.gid, what, status: what === 'name' ? 'ready' : 'loading', html: null }))
+  if (what === 'notes') {
+    const got = await callAsana($, server, notesCall(server, task.gid))
+    const html = got.ok ? toNotesHtml(got.data) : null
+    const text = html === null ? null : (storyView(html)?.text ?? null)
+    // 읽는 사이 닫았거나 다른 것을 고치기 시작했으면 버린다
+    const now = await read($, asanaTaskEdit)
+    if (now?.task !== task.gid || now.what !== 'notes' || now.status !== 'loading') return
+    if (text === null) {
+      $.ui.toast(got.ok ? T.asanaNotesFormatted : T.asanaUpdateFailed(got.error))
+      return update($, asanaTaskEdit, () => null)
+    }
+    asanaTaskDraft = text
+    await update($, asanaTaskEdit, (): AsanaTaskEdit => ({ task: task.gid, what, status: 'ready', html }))
+  }
+  await focusAsana($, `asana-task-edit-${asanaTaskRound}`)
+}
+
+async function saveAsanaTaskEdit($: EngineInterface, server: AsanaServer, value: string) {
+  const state = await read($, asanaTaskEdit)
+  if (state?.status !== 'ready') return
+  asanaTaskDraft = value
+  await update($, asanaTaskEdit, (): AsanaTaskEdit => ({ ...state, status: 'saving' }))
+  const isSaved = state.what === 'name' ? await saveAsanaName($, server, state.task, value.trim()) : await saveAsanaNotes($, server, state.task, state.html ?? '', value)
+  const now = await read($, asanaTaskEdit)
+  if (now?.task !== state.task || now.status !== 'saving') return
+  if (!isSaved) {
+    asanaTaskRound++
+    await update($, asanaTaskEdit, (): AsanaTaskEdit => ({ ...state, status: 'ready' }))
+    return focusAsana($, `asana-task-edit-${asanaTaskRound}`)
+  }
+  asanaTaskDraft = ''
+  await update($, asanaTaskEdit, () => null)
+  await openAsanaTask($, server, state.task)
+}
+
+async function saveAsanaName($: EngineInterface, server: AsanaServer, task: string, name: string): Promise<boolean> {
+  if (name === '') {
+    $.ui.toast(T.asanaNeedName)
+    return false
+  }
+  if (!(await changeAsana($, server, task, { name }))) return false
+  $.ui.toast(T.asanaSaved)
+  return true
+}
+
+// 바뀐 글자만 원문에 끼워 넣는다(서식·멘션·이미지는 그대로). 고치는 사이 Asana 에서 설명이 바뀌었으면 덮어쓰지 않는다.
+async function saveAsanaNotes($: EngineInterface, server: AsanaServer, task: string, html: string, value: string): Promise<boolean> {
+  const patch = storyPatch(html, value)
+  if (patch === null) return true
+  if ('error' in patch) {
+    $.ui.toast(T.asanaNotesFormatted)
+    return false
+  }
+  const latest = await callAsana($, server, notesCall(server, task))
+  if (!latest.ok || toNotesHtml(latest.data) !== html) {
+    $.ui.toast(latest.ok ? T.asanaNotesChanged : T.asanaUpdateFailed(latest.error))
+    return false
+  }
+  if (!(await changeAsana($, server, task, { html_notes: patch.html }))) return false
+  $.ui.toast(T.asanaSaved)
+  return true
+}
+
+const ME = 'me'
+
+// 새 태스크 칸을 연다: 펼친 프로젝트에서는 그 프로젝트에(담당자는 비움, Asana 와 같다), 내 태스크에서는 나에게, 상세에서는 그 하위로.
+async function openAsanaForm($: EngineInterface, parent: AsanaPick | null) {
+  const project = parent === null && (await read($, asanaTab)) === 'projects' ? ((await read($, asanaProject))?.project ?? null) : null
+  asanaNewName = ''
+  asanaNewNotes = ''
+  asanaFormRound++
+  await clearAsanaFinder($)
+  await update($, asanaForm, (): AsanaForm => ({
+    parent,
+    project: project && { gid: project.gid, name: project.name },
+    section: null,
+    assignee: parent === null && project === null ? { gid: ME, name: T.asanaMe } : null,
+    dueOn: null,
+    picking: null,
+    sections: null,
+    isSaving: false,
+  }))
+  await scrollPane($, { in: ASANA_PANE, to: 'start' })
+  await focusAsana($, `asana-new-name-${asanaFormRound}`)
+}
+
+// 사람 찾기 칸은 상세와 새 태스크가 함께 쓴다: 한쪽에서 찾은 결과가 다른 쪽에 남지 않게 비운다.
+async function clearAsanaFinder($: EngineInterface) {
+  asanaQuery = ''
+  asanaDueText = ''
+  asanaDueRound++
+  await update($, asanaUsers, () => null)
+  await update($, open, state => ({ ...state, 'asana:assign': false, 'asana:mention': false, 'asana:due': false }))
+}
+
+async function closeAsanaForm($: EngineInterface) {
+  const form = await read($, asanaForm)
+  await clearAsanaFinder($)
+  await update($, asanaForm, () => null)
+  if (form?.parent) await showAsanaRow($, 'asana-new-sub', asanaNavRound)
+}
+
+// 제목 칸의 Enter 는 설명 칸으로 간다. 칸은 Enter 뒤에 비므로 쓴 제목을 새 키로 다시 그린다.
+async function focusAsanaForm($: EngineInterface, field: 'name' | 'notes') {
+  asanaFormRound++
+  await update($, asanaForm, form => form && { ...form })
+  await focusAsana($, `asana-new-${field}-${asanaFormRound}`)
+}
+
+// 고르기 하나를 펼치거나 접는다. 프로젝트와 섹션은 펼칠 때 읽는다.
+async function pickAsanaForm($: EngineInterface, server: AsanaServer, picking: NonNullable<AsanaForm['picking']>) {
+  await clearAsanaFinder($)
+  const form = await update($, asanaForm, form => form && { ...form, picking: form.picking === picking ? null : picking })
+  if (form?.picking !== picking) return
+  if (picking === 'assignee') return focusAsana($, 'asana-user-search')
+  if (picking === 'due') return focusAsana($, `asana-due-${asanaDueRound}`)
+  if (picking === 'project') {
+    const projects = await read($, asanaProjects)
+    if (projects === null || projects.status === 'failed') await refreshAsanaProjects($)
     return
   }
-  if ('assignee' in change) {
-    $.ui.toast(T.asanaAssigned(change.name))
-    asanaQuery = ''
-    await update($, asanaUsers, () => null)
-    await update($, open, state => ({ ...state, 'asana:assign': false }))
-    void refreshAsana($).catch(() => undefined)
-    const shown = await read($, asanaProject)
-    if (shown) void openAsanaProject($, shown.project).catch(() => undefined)
-  } else {
-    await update($, open, state => ({ ...state, [`asana:field:${change.field}`]: false }))
-  }
-  await openAsanaTask($, server, task.gid)
+  const project = form.project?.gid
+  if (project === undefined || (form.sections?.project === project && form.sections.status === 'ok')) return
+  await update($, asanaForm, (form): AsanaForm | null => form && { ...form, sections: { project, status: 'loading', items: [] } })
+  const got = await callAsana($, server, sectionsCall(server, project))
+  await update($, asanaForm, (form): AsanaForm | null => (form?.sections?.project !== project ? form : { ...form, sections: { project, status: got.ok ? 'ok' : 'failed', items: got.ok ? toSections(got.data) : [] } }))
 }
+
+// 고른 값을 넣고 접는다. 프로젝트가 바뀌면 섹션을 비우고, 내 태스크로 바꾸면 담당자를 나로 채운다(없으면 아무 데도 안 보인다).
+async function setAsanaForm($: EngineInterface, change: Partial<Pick<AsanaForm, 'project' | 'section' | 'assignee' | 'dueOn'>>) {
+  await clearAsanaFinder($)
+  await update($, asanaForm, (form): AsanaForm | null => {
+    if (form === null) return null
+    const next = { ...form, ...change, picking: null }
+    if (next.project?.gid !== form.project?.gid) next.section = null
+    if (next.project === null && next.parent === null && next.assignee === null) next.assignee = { gid: ME, name: T.asanaMe }
+    return next
+  })
+}
+
+// 만드는 중 표시(isSaving)는 다음 그리기에야 보여, 그 전에 한 번 더 누른 것은 이 변수로 막는다.
+let isCreatingAsana = false
+
+async function createAsana($: EngineInterface, server: AsanaServer) {
+  if (isCreatingAsana) return
+  isCreatingAsana = true
+  try {
+    const form = await read($, asanaForm)
+    if (form === null) return
+    const name = asanaNewName.trim()
+    if (name === '') {
+      $.ui.toast(T.asanaNeedName)
+      return await focusAsanaForm($, 'name')
+    }
+    await update($, asanaForm, form => form && { ...form, isSaving: true, picking: null })
+    const { parent, project, section, assignee, dueOn } = form
+    const got = await callAsana($, server, createCall(server, { name, notes: asanaNewNotes.trim(), parent: parent?.gid ?? null, project: project?.gid ?? null, section: section?.gid ?? null, assignee: assignee?.gid ?? null, dueOn }))
+    const gid = got.ok ? createdGid(got.data) : null
+    if (gid === null) {
+      $.ui.toast(T.asanaCreateFailed(got.ok ? (updateProblem(server, got.data) ?? 'unexpected result') : got.error))
+      await update($, asanaForm, form => form && { ...form, isSaving: false })
+      return await focusAsanaForm($, 'notes')
+    }
+    $.ui.toast(T.asanaCreated(name))
+    asanaNewName = ''
+    asanaNewNotes = ''
+    await clearAsanaFinder($)
+    await update($, asanaForm, () => null)
+    await reloadAsanaLists($)
+    // 하위 태스크는 상위로 돌아가 이어서 더 만들 수 있게 하고, 그 밖에는 만든 태스크를 연다.
+    await openAsanaTask($, server, parent?.gid ?? gid)
+    if (parent) await showAsanaRow($, `asana-sub-${gid}`, asanaNavRound)
+  } finally {
+    isCreatingAsana = false
+  }
+}
+
+// 담당자는 다른 사람에게 넘기면 내 목록에서 빠지므로 머지처럼 두 번 눌러야 한다.
+const ASSIGN_ARM_MS = 5000
 
 async function armAssign($: EngineInterface, server: AsanaServer, task: AsanaDetail, user: { gid: string; name: string }, isArmed: boolean) {
   const key = `asana:arm:${user.gid}`
@@ -533,7 +790,12 @@ async function armAssign($: EngineInterface, server: AsanaServer, task: AsanaDet
     return
   }
   await update($, open, state => ({ ...state, [key]: false }))
-  await changeAsana($, server, task, { assignee: user.gid, name: user.name })
+  if (!(await changeAsana($, server, task.gid, { assignee: user.gid }))) return
+  $.ui.toast(T.asanaAssigned(user.name))
+  asanaQuery = ''
+  await update($, asanaUsers, () => null)
+  await update($, open, state => ({ ...state, 'asana:assign': false }))
+  await openAsanaTask($, server, task.gid)
 }
 
 // 세션마다 비워지는 상태를 다시 채운다: 세션이 시작될 때와 창 안에서 다른 세션으로 넘어간 뒤(/resume·/clear).
@@ -646,7 +908,7 @@ export const register: Register = (on, options) => {
     if (e.surface !== 'terminal') return next(e)
     const els = $.ui.resolve(e)
     const { Box, Text, Button, Input, Link } = els
-    const [state, view, armed, found, search, tab, projects, project, editing, now] = await Promise.all([
+    const [state, view, armed, found, search, tab, projects, project, editing, fixing, form, now] = await Promise.all([
       read($, asana),
       read($, asanaView),
       read($, open),
@@ -656,13 +918,16 @@ export const register: Register = (on, options) => {
       read($, asanaProjects),
       read($, asanaProject),
       read($, asanaEdit),
+      read($, asanaTaskEdit),
+      read($, asanaForm),
       $.clock.now(),
     ])
     const columns = Math.max(24, e.props.bodyColumns)
     // 그리는 데 쓰는 값이 그대로면(굴리기만 했으면) 만든 트리를 다시 쓴다. now 는 "3분 전" 글이 바뀌는 분까지만.
     const inputs = [
-      [state, view, armed, found, search, tab, projects, project, editing],
+      [state, view, armed, found, search, tab, projects, project, editing, fixing, form],
       [asanaDraft, asanaQuery, asanaWriteRound, asanaToken, asanaKeyFields, asanaEditDraft, asanaEditRound, asanaMe, asanaFindText, asanaFindRound],
+      [asanaTaskDraft, asanaTaskRound, asanaNewName, asanaNewNotes, asanaFormRound, asanaDueText, asanaDueRound],
       [columns, Math.floor(now / 60_000), T.asanaBack],
     ]
     const kept = (build: () => JSX.Element) => keptTree(e.requestId, inputs, build, () => next.signal.aborted)
@@ -674,17 +939,165 @@ export const register: Register = (on, options) => {
       return chip && <Text color={COLORS[chip.level]}>{` ${chip.text}`}</Text>
     }
 
+    // 담당자 바꾸기·멘션·새 태스크가 함께 쓰는 사람 찾기 칸. 행은 모드마다 키가 달라 누른 쪽 동작만 한다.
+    const finder = (key: string, rows: Array<ReturnType<typeof rowButton>>) => (
+      <Box flexDirection="column" paddingLeft={2}>
+        <Input
+          key={key}
+          label={T.asanaFindLabel}
+          placeholder={T.asanaFindPlaceholder}
+          value={asanaQuery}
+          submitLabel={T.asanaFind}
+          autoFocus
+          onInput={value => (asanaQuery = value)}
+          onSubmit={value => void (server && findAsanaUsers($, server, value))}
+        />
+        {rows}
+        {found?.status === 'loading' && <Text color={COLORS.muted}>{T.asanaFinding}</Text>}
+        {found?.status === 'failed' && <Text color={COLORS.danger}>{T.asanaFindFailed}</Text>}
+        {found?.status === 'ok' && found.users.length === 0 && <Text color={COLORS.muted}>{T.asanaNoPeople}</Text>}
+      </Box>
+    )
+    // 마감일 고르기: 자주 쓰는 날과 날짜 칸. 상세와 새 태스크가 함께 쓴다.
+    const duePicker = (dueOn: string | null, pick: (dueOn: string | null) => Promise<void>) => {
+      const presets = duePresets(today)
+      const days = [
+        ['today', T.asanaDueToday, presets.today],
+        ['tomorrow', T.asanaDueTomorrow, presets.tomorrow],
+        ['monday', T.asanaDueMonday, presets.monday],
+        ...(dueOn === null ? [] : [['clear', T.asanaDueClear, null] as const]),
+      ] as const
+      return (
+        <Box flexDirection="column" paddingLeft={2}>
+          <Box columnGap={2} flexWrap="wrap">
+            {days.map(([key, label, day]) => (
+              <Button key={`asana-due-${key}`} plain dimColor={day !== dueOn} label={label} onPress={() => void pick(day)} />
+            ))}
+          </Box>
+          <Input
+            key={`asana-due-${asanaDueRound}`}
+            label={T.asanaDueInput}
+            placeholder={T.asanaDuePlaceholder}
+            value={asanaDueText}
+            submitLabel={T.asanaPickThis}
+            onInput={value => (asanaDueText = value)}
+            onSubmit={value => void enterAsanaDue($, value, pick)}
+          />
+        </Box>
+      )
+    }
+
+    if (form !== null && server !== null) {
+      const { picking, sections } = form
+      // 고르는 줄: 이름, 고른 값, 바꾸기. 펼친 것은 바로 아래에.
+      const pickRow = (what: NonNullable<AsanaForm['picking']>, label: string, value: string | null, empty: string) => (
+        <Box columnGap={1}>
+          <Text color={COLORS.muted}>{label}</Text>
+          <Text color={value === null ? COLORS.muted : COLORS.text} wrap="truncate-end">
+            {clip(value ?? empty, Math.max(8, columns - cellWidth(label) - 12))}
+          </Text>
+          <Button key={`asana-form-${what}`} plain dimColor label={picking === what ? T.cancel : T.asanaChange} onPress={() => void pickAsanaForm($, server, what)} />
+        </Box>
+      )
+      const choice = (key: string, name: string, isPicked: boolean, onPress: () => void) =>
+        rowButton(els, { key, dimColor: !isPicked, onPress }, `${isPicked ? '●' : '○'} ${clip(name, Math.max(8, columns - 4))}`)
+      const mine = (projects?.projects ?? []).filter(item => item.isMine)
+      const isLoose = form.project === null && form.parent === null
+      return pane(() => (
+        <Box flexDirection="column" rowGap={1}>
+          <Text color={COLORS.text} weight="semibold" wrap="truncate-end">
+            {form.parent ? T.asanaNewSubHead(form.parent.name) : T.asanaNewHead}
+          </Text>
+          <Box flexDirection="column">
+            <Input
+              key={`asana-new-name-${asanaFormRound}`}
+              label={T.asanaNameLabel}
+              placeholder={T.asanaNamePlaceholder}
+              value={asanaNewName}
+              submitLabel={T.asanaNext}
+              autoFocus
+              onInput={value => (asanaNewName = value)}
+              onSubmit={value => {
+                asanaNewName = value
+                void focusAsanaForm($, 'notes')
+              }}
+            />
+            <Input
+              key={`asana-new-notes-${asanaFormRound}`}
+              label={T.asanaNotes}
+              placeholder={T.asanaNotesPlaceholder}
+              rows={Math.min(12, Math.max(COMMENT_ROWS, asanaNewNotes.split('\n').length + 1))}
+              value={asanaNewNotes}
+              submitLabel={T.asanaCreate}
+              onInput={value => (asanaNewNotes = value)}
+              onSubmit={value => {
+                asanaNewNotes = value
+                void createAsana($, server)
+              }}
+            />
+          </Box>
+          <Box flexDirection="column">
+            {form.parent === null && pickRow('project', T.asanaProjectLabel, form.project?.name ?? null, T.asanaMyTasksOnly)}
+            {picking === 'project' && (
+              <Box flexDirection="column" paddingLeft={2}>
+                {choice('asana-form-project-none', T.asanaMyTasksOnly, form.project === null, () => void setAsanaForm($, { project: null }))}
+                {mine.map(item => choice(`asana-form-project-${item.gid}`, item.name, item.gid === form.project?.gid, () => void setAsanaForm($, { project: { gid: item.gid, name: item.name } })))}
+                {(projects === null || projects.status === 'loading') && <Text color={COLORS.muted}>{T.asanaLoading}</Text>}
+                {projects?.status === 'failed' && <Text color={COLORS.danger}>{T.asanaFailed(projects.error ?? '')}</Text>}
+              </Box>
+            )}
+            {form.project !== null && pickRow('section', T.asanaSectionLabel, form.section?.name ?? null, T.asanaSectionAuto)}
+            {picking === 'section' && (
+              <Box flexDirection="column" paddingLeft={2}>
+                {choice('asana-form-section-none', T.asanaSectionAuto, form.section === null, () => void setAsanaForm($, { section: null }))}
+                {(sections?.items ?? []).map(item => choice(`asana-form-section-${item.gid}`, item.name, item.gid === form.section?.gid, () => void setAsanaForm($, { section: item })))}
+                {sections?.status === 'loading' && <Text color={COLORS.muted}>{T.asanaLoading}</Text>}
+                {sections?.status === 'failed' && <Text color={COLORS.danger}>{T.asanaFailed(T.asanaSectionLabel)}</Text>}
+                {sections?.status === 'ok' && sections.items.length === 0 && <Text color={COLORS.muted}>{T.asanaNoSections}</Text>}
+              </Box>
+            )}
+            {pickRow('assignee', T.asanaAssignee, form.assignee?.name ?? null, T.asanaNobody)}
+            {picking === 'assignee' &&
+              finder('asana-user-search', [
+                ...[{ gid: ME, name: T.asanaMe, email: null }, ...(found?.status === 'ok' ? found.users : [])].map(user =>
+                  rowButton(
+                    els,
+                    { key: `asana-form-user-${user.gid}`, dimColor: true, onPress: () => void setAsanaForm($, { assignee: { gid: user.gid, name: user.name } }) },
+                    user.name,
+                    user.email ? <Text color={COLORS.muted}>{` ${user.email}`}</Text> : null,
+                  ),
+                ),
+                // 프로젝트도 상위도 없는 태스크는 담당자가 있어야 어디엔가 보인다
+                ...(isLoose ? [] : [rowButton(els, { key: 'asana-form-user-none', dimColor: true, onPress: () => void setAsanaForm($, { assignee: null }) }, T.asanaNobody)]),
+              ])}
+            {pickRow('due', T.asanaDueLabel, form.dueOn, T.asanaNobody)}
+            {picking === 'due' && duePicker(form.dueOn, dueOn => setAsanaForm($, { dueOn }))}
+          </Box>
+          {form.isSaving ? (
+            <Text color={COLORS.muted}>{T.asanaCreating}</Text>
+          ) : (
+            <Box columnGap={2}>
+              <Button key="asana-form-create" plain label={T.asanaCreate} onPress={() => void createAsana($, server)} />
+              <Button key="asana-form-cancel" plain dimColor hotkey="b" label={T.cancel} onPress={() => void closeAsanaForm($)} />
+            </Box>
+          )}
+        </Box>
+      ))
+    }
+
     if (view !== null && server !== null) {
       const task = view.task
       const backLabel = (view.trail ?? []).length > 0 ? T.asanaBackTask : T.asanaBack
-      // 설명·하위 태스크·댓글을 가르는 줄: "── 댓글 3 ─────" 을 패널 폭까지.
-      const rule = (label: string) => (
+      // 설명·하위 태스크·댓글을 가르는 줄: "── 댓글 3 ─────" 을 패널 폭까지. 그 묶음의 버튼은 이름 바로 뒤에.
+      const rule = (label: string, button?: { key: string; label: string; onPress: () => void }) => (
         <Box>
           <Text color={COLORS.muted}>{'── '}</Text>
           <Text color={COLORS.text} weight="semibold">
             {label}
           </Text>
-          <Text color={COLORS.muted} wrap="truncate-end">{` ${'─'.repeat(Math.max(2, columns - cellWidth(label) - 4))}`}</Text>
+          {button && <Text> </Text>}
+          {button && <Button key={button.key} plain dimColor label={button.label} onPress={button.onPress} />}
+          <Text color={COLORS.muted} wrap="truncate-end">{` ${'─'.repeat(Math.max(2, columns - cellWidth(label) - (button ? cellWidth(button.label) + 1 : 0) - 4))}`}</Text>
         </Box>
       )
       const head = (
@@ -703,25 +1116,6 @@ export const register: Register = (on, options) => {
       }
       const isAssigning = armed['asana:assign'] ?? false
       const isMentioning = armed['asana:mention'] ?? false
-      // 담당자 바꾸기와 멘션이 함께 쓰는 사람 찾기 칸. 행은 모드마다 키가 달라 누른 쪽 동작만 한다.
-      const finder = (key: string, rows: Array<ReturnType<typeof rowButton>>) => (
-        <Box flexDirection="column" paddingLeft={2}>
-          <Input
-            key={key}
-            label={T.asanaFindLabel}
-            placeholder={T.asanaFindPlaceholder}
-            value={asanaQuery}
-            submitLabel={T.asanaFind}
-            autoFocus
-            onInput={value => (asanaQuery = value)}
-            onSubmit={value => void findAsanaUsers($, server, value)}
-          />
-          {rows}
-          {found?.status === 'loading' && <Text color={COLORS.muted}>{T.asanaFinding}</Text>}
-          {found?.status === 'failed' && <Text color={COLORS.danger}>{T.asanaFindFailed}</Text>}
-          {found?.status === 'ok' && found.users.length === 0 && <Text color={COLORS.muted}>{T.asanaNoPeople}</Text>}
-        </Box>
-      )
       const mentionRow = (user: AsanaUser) =>
         rowButton(
           els,
@@ -744,15 +1138,35 @@ export const register: Register = (on, options) => {
       const subtasks = task.subtasks ?? []
       const canPickStatus = task.status !== null && task.statuses.length > 0
       const isStatusPicking = armed['asana:status'] ?? false
+      const isDuePicking = armed['asana:due'] ?? false
+      const isFixing = (what: 'name' | 'notes') => fixing?.task === task.gid && fixing.what === what
+      const fixLabel = (what: 'name' | 'notes', label: string) => (!isFixing(what) ? label : fixing?.status === 'ready' ? T.cancel : '…')
+      // 제목·설명 고치는 칸. 설명 원문을 읽는 동안(loading)은 칸 대신 지금 내용을 그대로 둔다.
+      const fixer = (what: 'name' | 'notes') => (
+        <Input
+          key={`asana-task-edit-${asanaTaskRound}`}
+          label={what === 'name' ? T.asanaNameLabel : T.asanaNotes}
+          {...(what === 'notes' ? { rows: Math.min(16, Math.max(COMMENT_ROWS, asanaTaskDraft.split('\n').length + 1)) } : {})}
+          value={asanaTaskDraft}
+          submitLabel={T.asanaEditSave}
+          onInput={value => (asanaTaskDraft = value)}
+          onSubmit={value => void saveAsanaTaskEdit($, server, value)}
+        />
+      )
+      const hasNotes = typeof task.richNotes === 'string' ? task.richNotes !== '' : task.notes.trim() !== ''
       return pane(() => (
         <Box flexDirection="column" rowGap={1}>
           {head}
           <Box flexDirection="column">
             {parent &&
               rowButton(els, { key: 'asana-parent', dimColor: true, onPress: () => void enterAsanaTask($, server, parent.gid) }, `↑ ${clip(parent.name, Math.max(8, columns - 2))}`)}
-            <Text color={COLORS.text} weight="semibold">
-              {task.name}
-            </Text>
+            {isFixing('name') ? (
+              fixer('name')
+            ) : (
+              <Text color={COLORS.text} weight="semibold">
+                {task.name}
+              </Text>
+            )}
             <Box columnGap={1}>
               {task.status !== null ? (
                 <Text color={task.completed ? COLORS.success : COLORS.accent}>{`● ${task.status}`}</Text>
@@ -788,8 +1202,10 @@ export const register: Register = (on, options) => {
                 {task.places.join(' · ')}
               </Text>
             )}
-            <Box columnGap={2}>
+            <Box columnGap={2} flexWrap="wrap">
               <Button key="asana-claude" plain label={T.handToClaude} onPress={() => void fillPrompt($, asanaPrompt(task))} />
+              <Button key="asana-complete" plain dimColor label={task.completed ? T.asanaReopen : T.asanaComplete} onPress={() => void changeAsanaDone($, server, task.gid, !task.completed)} />
+              <Button key="asana-fix-name" plain dimColor label={fixLabel('name', T.asanaEditName)} onPress={() => void startAsanaTaskEdit($, server, task, 'name')} />
               {task.url && <Link href={task.url}>{T.asanaOpenOn}</Link>}
             </Box>
           </Box>
@@ -800,13 +1216,13 @@ export const register: Register = (on, options) => {
               <Button key="asana-assign" plain dimColor label={isAssigning ? T.cancel : T.asanaChange} onPress={() => void toggleAsanaFinder($, 'assign')} />
             </Box>
             {isAssigning && finder('asana-user-search', [userRow({ gid: 'me', name: T.asanaMe }), ...(found?.status === 'ok' ? found.users.map(userRow) : [])])}
-            {task.dueOn !== null && (
-              <Box columnGap={1}>
-                <Text color={COLORS.muted}>{T.asanaDueLabel}</Text>
-                <Text color={COLORS.text}>{task.dueOn}</Text>
-                {due(task.dueOn)}
-              </Box>
-            )}
+            <Box columnGap={1}>
+              <Text color={COLORS.muted}>{T.asanaDueLabel}</Text>
+              <Text color={task.dueOn === null ? COLORS.muted : COLORS.text}>{task.dueOn ?? T.asanaNobody}</Text>
+              {due(task.dueOn)}
+              <Button key="asana-due" plain dimColor label={isDuePicking ? T.cancel : T.asanaChange} onPress={() => void toggleAsanaDue($)} />
+            </Box>
+            {isDuePicking && duePicker(task.dueOn, dueOn => changeAsanaDue($, server, task.gid, dueOn))}
             {fields.map(field => {
               const isPicking = armed[`asana:field:${field.gid}`] ?? false
               return (
@@ -826,7 +1242,7 @@ export const register: Register = (on, options) => {
                           plain
                           dimColor={option.name !== field.value}
                           label={option.name === field.value ? `✓ ${option.name}` : option.name}
-                          onPress={() => void changeAsana($, server, task, { field: field.gid, option: option.gid })}
+                          onPress={() => void changeAsanaField($, server, task.gid, field.gid, option.gid)}
                         />
                       ))}
                     </Box>
@@ -836,26 +1252,25 @@ export const register: Register = (on, options) => {
             })}
           </Box>
           {/* 0.48 이 열어 둔 상세(asanaView atom)는 /reload-plugins 뒤에도 남고 richNotes 가 없다. */}
-          {(typeof task.richNotes === 'string' ? task.richNotes !== '' : task.notes.trim() !== '') && (
-            <Box flexDirection="column">
-              {rule(T.asanaNotes)}
-              {typeof task.richNotes === 'string' ? renderMarkdown(task.richNotes, els, COLORS, columns, { document: true }) : <Text color={COLORS.text}>{task.notes.trim()}</Text>}
-            </Box>
-          )}
-          {subtasks.length > 0 && (
-            <Box flexDirection="column">
-              {rule(T.asanaSubtasks(subtasks.length))}
-              {/* v2 는 완료 여부를 주지 않아(null) 모두 같은 모양. v1 은 완료한 것을 흐리게 ✓ 로. 줄마다 버튼이라 SUBTASK_ROWS 까지만. */}
-              {subtasks.slice(0, SUBTASK_ROWS).map(sub =>
-                rowButton(
-                  els,
-                  { key: `asana-sub-${sub.gid}`, dimColor: sub.completed === true, onPress: () => void enterAsanaTask($, server, sub.gid) },
-                  `${sub.completed === true ? '✓' : '›'} ${clip(sub.name, Math.max(8, columns - 2))}`,
-                ),
-              )}
-              {subtasks.length > SUBTASK_ROWS && <Text color={COLORS.muted}>{T.asanaSubtasksMore(subtasks.length - SUBTASK_ROWS)}</Text>}
-            </Box>
-          )}
+          <Box flexDirection="column">
+            {rule(T.asanaNotes, { key: 'asana-fix-notes', label: fixLabel('notes', hasNotes ? T.asanaEdit : T.asanaWriteNotes), onPress: () => void startAsanaTaskEdit($, server, task, 'notes') })}
+            {isFixing('notes') && fixing?.status !== 'loading'
+              ? fixer('notes')
+              : hasNotes &&
+                (typeof task.richNotes === 'string' ? renderMarkdown(task.richNotes, els, COLORS, columns, { document: true }) : <Text color={COLORS.text}>{task.notes.trim()}</Text>)}
+          </Box>
+          <Box flexDirection="column">
+            {rule(T.asanaSubtasks(subtasks.length), { key: 'asana-new-sub', label: T.asanaNewSub, onPress: () => void openAsanaForm($, { gid: task.gid, name: task.name }) })}
+            {/* v2 는 완료 여부를 주지 않아(null) 모두 같은 모양. v1 은 완료한 것을 흐리게 ✓ 로. 줄마다 버튼이라 SUBTASK_ROWS 까지만. */}
+            {subtasks.slice(0, SUBTASK_ROWS).map(sub =>
+              rowButton(
+                els,
+                { key: `asana-sub-${sub.gid}`, dimColor: sub.completed === true, onPress: () => void enterAsanaTask($, server, sub.gid) },
+                `${sub.completed === true ? '✓' : '›'} ${clip(sub.name, Math.max(8, columns - 2))}`,
+              ),
+            )}
+            {subtasks.length > SUBTASK_ROWS && <Text color={COLORS.muted}>{T.asanaSubtasksMore(subtasks.length - SUBTASK_ROWS)}</Text>}
+          </Box>
           <Box flexDirection="column" rowGap={1}>
             {rule(T.asanaComments(task.comments.length))}
             {task.comments.map(comment => (
@@ -980,6 +1395,7 @@ export const register: Register = (on, options) => {
               <Box columnGap={1}>
                 <Button key="asana-project-back" plain dimColor hotkey="b" label={T.asanaProjectsBack} onPress={() => void closeAsanaProject($)} />
                 <Button key="asana-project-refresh" plain dimColor hotkey="r" label={project.status === 'loading' ? '…' : '↻'} onPress={() => void openAsanaProject($, project.project)} />
+                <Button key="asana-new" plain hotkey="n" label={T.asanaNew} onPress={() => void openAsanaForm($, null)} />
                 {folds.length > 1 && (
                   <Button key="asana-fold-all" plain dimColor hotkey="z" label={anyOpen ? T.foldAll : T.unfoldAll} onPress={() => void foldAll()} />
                 )}
@@ -1098,6 +1514,7 @@ export const register: Register = (on, options) => {
             label={(search ?? state)?.status === 'loading' ? '…' : '↻'}
             onPress={() => void (search && server ? searchAsana($, server, search.query) : refreshAsana($))}
           />
+          {server && !search && <Button key="asana-new" plain hotkey="n" label={T.asanaNew} onPress={() => void openAsanaForm($, null)} />}
           {search && <Button key="asana-search-clear" plain dimColor label={T.asanaSearchClear} onPress={() => void clearAsanaSearch($)} />}
         </Box>
         {state?.server && (

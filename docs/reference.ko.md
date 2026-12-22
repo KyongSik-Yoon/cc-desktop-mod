@@ -124,7 +124,7 @@ desk-look 이 그리는 것과 키를 빠짐없이 적은 문서입니다. 짧�
 
 0.55.0 부터 Asana·Slack 패널은 이 마켓의 별도 플러그인입니다. desk-look 은 그 플러그인이 있든 없든 동작하고, 있으면 `/desk-fold` 가 그 패널도 함께 접고, 그 플러그인은 desk-look 의 언어를 따르며, desk-slack 의 안 읽은 수는 desk-look 띠의 `✉ N` 칩으로 나옵니다.
 
-- [desk-asana](../desk-asana/README.ko.md): `/desk-asana`, 내 Asana 태스크·워크스페이스 검색·내 프로젝트의 섹션별 태스크, 상세·댓글·담당자·드롭다운 필드·상태
+- [desk-asana](../desk-asana/README.ko.md): `/desk-asana`, 내 Asana 태스크·워크스페이스 검색·내 프로젝트의 섹션별 태스크, 상세·댓글·새 태스크 만들기·고치기
 - [desk-slack](../desk-slack/README.ko.md): `/desk-slack`, 나에게 온 Slack DM·그룹 DM 을 대화방으로, 답장, 새 메시지 알림
 
 예전 desk-look 에서 올라왔다면: 쓰는 플러그인을 설치하고([같은 마켓의 플러그인](../README.ko.md#같은-마켓의-플러그인)), Asana 개인 토큰을 넣어 두었다면 `/plugin configure desk-asana@cc-desktop-mod` 에 다시 넣으세요. desk-look 은 플러그인 없이 Asana·Slack MCP 서버가 보이면 이를 한 번 알립니다.

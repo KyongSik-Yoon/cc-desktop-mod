@@ -90,7 +90,7 @@ Every pane, key and option is in the [reference](docs/reference.md).
 
 Install only the ones you use. desk-look itself makes no network request of its own and calls no MCP server.
 
-- [desk-asana](desk-asana/README.md): your Asana tasks in a pane, with search, comments and status
+- [desk-asana](desk-asana/README.md): your Asana tasks in a pane: search, create, edit and comment
 - [desk-slack](desk-slack/README.md): Slack DMs as conversations, replies, and an unread chip in the band
 - [desk-plan](desk-plan/README.md): plan approval in a card above the prompt instead of the full-screen dialog
 - [desk-review](desk-review/README.md): `/simplify` then `/code-review`, with the report in a side pane

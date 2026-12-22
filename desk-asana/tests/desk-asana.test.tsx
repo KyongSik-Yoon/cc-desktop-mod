@@ -1,7 +1,7 @@
 import type { On } from 'claude-code'
 import { describe, expect, test, type TestBody } from 'claude-code/testing'
 
-import { asanaPrompt, commentCall, doneSince, dueChip, findAsanaServer, groupTasks, keyFieldNames, keySearchCalls, keyFieldGids, listCalls, mentionHtml, nextOffset, notesMarkdown, projectTasksCall, searchCall, storyPatch, storyView, textDiff, toDetail, toProjects, toStory, toTasks, updateCall, updateProblem } from '../hooks/asana'
+import { asanaPrompt, commentCall, createCall, createdGid, doneSince, dueChip, duePresets, findAsanaServer, groupTasks, keyFieldNames, keySearchCalls, keyFieldGids, listCalls, mentionHtml, nextOffset, notesMarkdown, parseDue, patchTask, projectTasksCall, searchCall, sectionsCall, storyPatch, storyView, textDiff, toDetail, toProjects, toSections, toStory, toTasks, updateCall, updateProblem } from '../hooks/asana'
 import { setLang } from '../hooks/i18n'
 import { parseBlocks, parseInline, plainText } from '../hooks/shared/markdown'
 import { treeRows } from '../hooks/shared/jumps'
@@ -354,7 +354,9 @@ describe('Asana 패널', () => {
     expect(drawn).toContain('↑ 부모 태스크')
     expect(drawn).toContain('← 이전 태스크')
     expect(drawn).toContain('› 손자 태스크')
-    expect(drawn).not.toContain('"설명"')
+    // 설명이 없어도 쓰는 버튼은 있다
+    expect(drawn).toContain('✎ 쓰기')
+    expect(drawn).not.toContain('✎ 고치기')
 
     await pane.press({ key: 'asana-sub-g' })
     await wait(50)
@@ -1013,6 +1015,294 @@ describe('Asana 패널', () => {
     ])
     drawn = JSON.stringify(await pane.drawn())
     expect(drawn).toContain('열린 태스크 3')
+    await pane.unmount()
+  })
+
+  test('새 태스크 호출: 비운 값은 보내지 않고, 갈 곳이 없으면 내 태스크로, 섹션은 프로젝트가 있을 때만', () => {
+    const v2 = { name: 'asana-v2', dialect: 'v2' } as const
+    const v1 = { name: 'claude_ai_asana', dialect: 'v1' } as const
+    const blank = { name: '새 일', notes: '', parent: null, project: null, section: null, assignee: null, dueOn: null }
+    expect(createCall(v2, { ...blank, assignee: 'me', dueOn: '2026-12-24' })).toEqual({ tool: 'create_tasks', args: { default_assignee: 'me', tasks: [{ name: '새 일', assignee: 'me', due_on: '2026-12-24' }] } })
+    expect(createCall(v2, { ...blank, notes: '자세히', project: 'p1', section: 's1' }).args).toEqual({ tasks: [{ name: '새 일', notes: '자세히', project_id: 'p1', section_id: 's1' }] })
+    expect(createCall(v2, { ...blank, parent: 't1', section: 's1' }).args).toEqual({ tasks: [{ name: '새 일', parent: 't1' }] })
+    expect(createCall(v1, { ...blank, project: 'p1' })).toEqual({ tool: 'asana_create_task', args: { name: '새 일', project_id: 'p1' } })
+    expect([createdGid({ data: [{ gid: '9' }], failed: [] }), createdGid({ data: { gid: '8' } }), createdGid({ data: [], failed: [{ errors: ['x'] }] })]).toEqual(['9', '8', null])
+    // 만들기 도구가 막혀 있어도(deny) 패널은 열린다
+    expect(findAsanaServer(V2)?.dialect).toBe('v2')
+
+    expect(sectionsCall(v2, 'p1')).toEqual({ tool: 'get_project', args: { project_id: 'p1', include_sections: true, opt_fields: 'gid' } })
+    expect(toSections({ data: { gid: 'p1', sections: [{ gid: 's0', name: 'Untitled section' }, { gid: 's1', name: '버그' }] } })).toEqual([{ gid: 's1', name: '버그' }])
+    expect(toSections({ data: [{ gid: 's2', name: '개선' }] })).toEqual([{ gid: 's2', name: '개선' }])
+    expect(toSections({ data: { gid: 'p1', sections: null } })).toEqual([])
+  })
+
+  test('제목·마감·완료·설명 바꾸기 호출과, 이미 읽은 줄에 바꾼 값 넣기', () => {
+    const v2 = { name: 'asana-v2', dialect: 'v2' } as const
+    const v1 = { name: 'claude_ai_asana', dialect: 'v1' } as const
+    expect(updateCall(v2, '1', { due_on: null }).args).toEqual({ tasks: [{ task: '1', due_on: null }] })
+    expect(updateCall(v2, '1', { html_notes: '<body>a</body>' }).args).toEqual({ tasks: [{ task: '1', html_notes: '<body>a</body>' }] })
+    expect(updateCall(v1, '1', { completed: true }).args).toEqual({ task_id: '1', completed: true })
+    const task = { gid: '1', name: '옛', key: null, dueOn: null, project: null, section: null, url: null, assignee: null, isDone: false, status: 'Open' }
+    expect(patchTask(task, { name: '새' }).name).toBe('새')
+    expect(patchTask(task, { due_on: '2026-12-24' }).dueOn).toBe('2026-12-24')
+    expect(patchTask(task, { completed: true })).toMatchObject({ isDone: true, status: null })
+    expect(patchTask(task, { assignee: 'u1' })).toEqual(task)
+  })
+
+  test('마감일 글 읽기: 해가 없으면 오늘에서 가까운 쪽, 없는 날짜는 거절. 다음 주 월요일', () => {
+    const today = '2026-12-22'
+    expect(['12/24', '12-24', '12월 24일', ' 2027.1.5 ', '1/5', '12/20'].map(text => parseDue(text, today))).toEqual(['2026-12-24', '2026-12-24', '2026-12-24', '2027-01-05', '2027-01-05', '2026-12-20'])
+    expect(parseDue('12/30', '2027-01-02')).toBe('2026-12-30')
+    expect(['', '내일', '2/30', '13/1', '24', '2026-12'].map(text => parseDue(text, today))).toEqual([null, null, null, null, null, null])
+    expect(duePresets(today)).toEqual({ today, tomorrow: '2026-12-23', monday: '2026-12-28' })
+    expect(duePresets('2026-12-28').monday).toBe('2027-01-04')
+    expect(duePresets('2026-12-27')).toMatchObject({ tomorrow: '2026-12-28', monday: '2026-12-28' })
+  })
+
+  // 태스크 하나를 진짜처럼 간직하는 가짜 Asana. calls 에는 읽기 말고 쓴 것만 남긴다.
+  type Written = { tool: string; args: Record<string, unknown> }
+  const fakeAsana = (on: On, state: { task: Record<string, unknown>; failCreate?: boolean; hold?: Promise<void> }) => {
+    const writes: Written[] = []
+    const toasts: string[] = []
+    const text = (value: unknown) => ({ value: { content: [{ type: 'text', text: JSON.stringify(value) }], isError: false } })
+    on('clock.now', () => ({ value: Date.parse('2026-12-22T03:00:00Z') }))
+    on('clock.after', () => new Promise(() => undefined) as never)
+    on('ui.open', () => ({ value: { isPlaced: true } }))
+    on('ui.toast', ($, e) => {
+      toasts.push(String((e as { text?: string }).text ?? JSON.stringify(e)))
+      return { value: undefined as never }
+    })
+    on('tool.list', () => ({ value: [...V2, 'mcp__asana-v2__create_tasks', 'mcp__asana-v2__get_project'].map(name => ({ name, description: '', mcp: true })) }))
+    on('mcp.call', async ($, e) => {
+      switch (e.tool) {
+        case 'get_my_tasks':
+          return text({ data: [{ gid: '1', name: state.task.name, memberships: [] }] })
+        case 'get_task':
+          return text({ data: e.args.task_id === 'new' ? { gid: 'new', name: '만든 태스크' } : state.task })
+        case 'get_projects':
+          return text({ data: [{ gid: 'p1', name: '서버', members: [{ gid: 'u1' }] }, { gid: 'p2', name: '남의 것', members: [] }] })
+        case 'get_project':
+          return text({ data: { gid: 'p1', sections: [{ gid: 's1', name: '버그' }, { gid: 's2', name: '개선' }] } })
+        case 'get_me':
+          return text({ data: { gid: 'u1' } })
+        case 'search_objects':
+          return text({ data: [{ gid: 'u9', name: 'Alex', email: 'alex@example.com' }] })
+        case 'create_tasks':
+          writes.push({ tool: e.tool, args: e.args })
+          await state.hold
+          return text(state.failCreate ? { data: [], failed: [{ errors: ['Not allowed'] }] } : { data: [{ gid: 'new' }], failed: [] })
+        case 'update_tasks': {
+          writes.push({ tool: e.tool, args: e.args })
+          const [{ task: _task, ...change }] = e.args.tasks as [Record<string, unknown>]
+          Object.assign(state.task, change)
+          return text({ data: [{ gid: '1' }], failed: [] })
+        }
+        default:
+          return text({ data: [] })
+      }
+    })
+    return { writes, toasts }
+  }
+  const openPane = async ($: Parameters<TestBody>[0]) => {
+    await $.command.run({ command: 'desk-asana', args: '' } as never)
+    return $.ui.mount({ plugin: 'desk-asana', surface: 'terminal', component: 'Pane', requestId: 'desk-asana', viewport: VIEWPORT, props: { title: 'Asana', isFocused: true, bodyColumns: 60 } as never })
+  }
+  // 칸의 키는 차례가 붙어 바뀌므로 지금 그려진 것을 찾는다.
+  const keyOf = async (pane: { drawn: () => Promise<unknown> }, start: string) => new RegExp(`"(${start}-\\d+)"`).exec(JSON.stringify(await pane.drawn()))?.[1] ?? `${start} 없음`
+
+  test('새 태스크: 제목·설명·프로젝트·섹션·담당자·마감을 골라 만들고 연다. 실패하면 쓴 글을 두고, 두 번 눌러도 하나만', KO, async ($, on) => {
+    const state = { task: { gid: '1', name: '있던 일' } as Record<string, unknown>, failCreate: true, hold: undefined as Promise<void> | undefined }
+    const { writes, toasts } = fakeAsana(on, state)
+    const pane = await openPane($)
+    await pane.press({ key: 'asana-new' })
+    await wait(50)
+    let drawn = JSON.stringify(await pane.drawn())
+    expect(drawn).toContain('새 태스크')
+    expect(drawn).toContain('없음 (내 태스크에만)')
+    expect(drawn).not.toContain('asana-form-section')
+
+    // 제목 없이 만들면 부르지 않는다
+    await pane.press({ key: 'asana-form-create' })
+    await wait(50)
+    expect(writes).toEqual([])
+    expect(toasts.join()).toContain('제목을 먼저')
+
+    await pane.input({ key: await keyOf(pane, 'asana-new-name'), text: '로그인 버그' })
+    await wait(50)
+    await pane.input({ key: await keyOf(pane, 'asana-new-notes'), text: '첫 줄\n둘째 줄', kind: 'change' })
+    await pane.press({ key: 'asana-form-project' })
+    await wait(50)
+    expect(JSON.stringify(await pane.drawn())).not.toContain('남의 것')
+    await pane.press({ key: 'asana-form-project-p1' })
+    await pane.press({ key: 'asana-form-section' })
+    await wait(50)
+    await pane.press({ key: 'asana-form-section-s1' })
+    await pane.press({ key: 'asana-form-assignee' })
+    await pane.input({ key: 'asana-user-search', text: 'al' })
+    await wait(50)
+    await pane.press({ key: 'asana-form-user-u9' })
+    await pane.press({ key: 'asana-form-due' })
+    await pane.input({ key: await keyOf(pane, 'asana-due'), text: '섣달' })
+    await wait(50)
+    expect(toasts.at(-1)).toContain('섣달')
+    await pane.input({ key: await keyOf(pane, 'asana-due'), text: '12/24' })
+    await wait(50)
+    drawn = JSON.stringify(await pane.drawn())
+    for (const shown of ['로그인 버그', '첫 줄', '서버', '버그', 'Alex', '2026-12-24']) expect(drawn).toContain(shown)
+
+    await pane.press({ key: 'asana-form-create' })
+    await wait(50)
+    const args = { tasks: [{ name: '로그인 버그', notes: '첫 줄\n둘째 줄', project_id: 'p1', section_id: 's1', assignee: 'u9', due_on: '2026-12-24' }] }
+    expect(writes).toEqual([{ tool: 'create_tasks', args }])
+    expect(toasts.at(-1)).toContain('Not allowed')
+    drawn = JSON.stringify(await pane.drawn())
+    for (const shown of ['로그인 버그', '첫 줄', '서버', 'Alex', 'asana-form-create']) expect(drawn).toContain(shown)
+
+    // 만드는 중에 또 눌러도 한 번만 보낸다
+    state.failCreate = false
+    let release = () => undefined as void
+    state.hold = new Promise<void>(resolve => (release = resolve))
+    const presses = [pane.press({ key: 'asana-form-create' }), pane.press({ key: 'asana-form-create' }).catch(() => undefined)]
+    await wait(50)
+    expect(JSON.stringify(await pane.drawn())).toContain('만드는 중…')
+    release()
+    await Promise.all(presses)
+    await wait(50)
+    expect(writes).toEqual([{ tool: 'create_tasks', args }, { tool: 'create_tasks', args }])
+    drawn = JSON.stringify(await pane.drawn())
+    expect(drawn).toContain('만든 태스크')
+    expect(drawn).not.toContain('asana-form-create')
+    await pane.unmount()
+  })
+
+  test('새 태스크: 프로젝트를 바꾸면 섹션을 비우고, 내 태스크로 되돌리면 담당자는 나. 취소하면 아무것도 안 보낸다', KO, async ($, on) => {
+    const { writes } = fakeAsana(on, { task: { gid: '1', name: '있던 일' } })
+    const pane = await openPane($)
+    await pane.press({ key: 'asana-tab-projects' })
+    await wait(50)
+    await pane.press({ key: 'asana-project-p1' })
+    await wait(50)
+    await pane.press({ key: 'asana-new' })
+    await wait(50)
+    // 펼친 프로젝트에서 열면 그 프로젝트가 골라져 있다
+    await pane.press({ key: 'asana-form-section' })
+    await wait(50)
+    await pane.press({ key: 'asana-form-section-s2' })
+    expect(JSON.stringify(await pane.drawn())).toContain('개선')
+    await pane.press({ key: 'asana-form-project' })
+    await wait(50)
+    await pane.press({ key: 'asana-form-project-none' })
+    const drawn = JSON.stringify(await pane.drawn())
+    expect(drawn).not.toContain('개선')
+    expect(drawn).toContain('["나"]')
+    // 갈 곳이 없는 태스크는 담당자를 비울 수 없다
+    await pane.press({ key: 'asana-form-assignee' })
+    expect(JSON.stringify(await pane.drawn())).not.toContain('asana-form-user-none')
+    await pane.press({ key: 'asana-form-cancel' })
+    await wait(50)
+    expect(JSON.stringify(await pane.drawn())).toContain('← 프로젝트')
+    expect(writes).toEqual([])
+    await pane.unmount()
+  })
+
+  test('하위 태스크 추가: 상위로 보내고, 만든 뒤 상위 태스크로 돌아온다. 쓰던 댓글은 남는다', KO, async ($, on) => {
+    const { writes } = fakeAsana(on, { task: { gid: '1', name: '상위 일', subtasks: [] } })
+    const pane = await openPane($)
+    await pane.press({ key: 'asana-task-1' })
+    await wait(50)
+    await pane.input({ key: 'asana-write-1-0', text: '쓰다 만 댓글', kind: 'change' })
+    await pane.press({ key: 'asana-new-sub' })
+    await wait(50)
+    let drawn = JSON.stringify(await pane.drawn())
+    expect(drawn).toContain('새 하위 태스크 · ↑ 상위 일')
+    expect(drawn).not.toContain('"asana-form-project"')
+    await pane.input({ key: await keyOf(pane, 'asana-new-name'), text: '작은 일' })
+    await wait(50)
+    await pane.input({ key: await keyOf(pane, 'asana-new-notes'), text: '설명' })
+    await wait(50)
+    expect(writes).toEqual([{ tool: 'create_tasks', args: { tasks: [{ name: '작은 일', notes: '설명', parent: '1' }] } }])
+    drawn = JSON.stringify(await pane.drawn())
+    expect(drawn).toContain('asana-new-sub')
+    expect(drawn).toContain('쓰다 만 댓글')
+    await pane.unmount()
+  })
+
+  test('고치기: 완료·제목·마감일을 바꾸면 상세와 목록에 보인다', KO, async ($, on) => {
+    const { writes, toasts } = fakeAsana(on, { task: { gid: '1', name: '옛 제목', completed: false, due_on: null } })
+    const pane = await openPane($)
+    await pane.press({ key: 'asana-task-1' })
+    await wait(50)
+    await pane.press({ key: 'asana-complete' })
+    await wait(50)
+    expect(JSON.stringify(await pane.drawn())).toContain('↺ 다시 열기')
+    await pane.press({ key: 'asana-complete' })
+    await wait(50)
+
+    await pane.press({ key: 'asana-fix-name' })
+    await wait(50)
+    // 빈 제목은 보내지 않고 칸을 둔다
+    await pane.input({ key: await keyOf(pane, 'asana-task-edit'), text: '  ' })
+    await wait(50)
+    expect(toasts.at(-1)).toContain('제목을 먼저')
+    await pane.input({ key: await keyOf(pane, 'asana-task-edit'), text: '새 제목' })
+    await wait(50)
+
+    await pane.press({ key: 'asana-due' })
+    await wait(50)
+    expect(JSON.stringify(await pane.drawn())).not.toContain('마감 없애기')
+    await pane.press({ key: 'asana-due-tomorrow' })
+    await wait(50)
+    expect(JSON.stringify(await pane.drawn())).toContain('2026-12-23')
+    await pane.press({ key: 'asana-due' })
+    await wait(50)
+    await pane.press({ key: 'asana-due-clear' })
+    await wait(50)
+    expect(writes.map(write => (write.args.tasks as unknown[])[0])).toEqual([
+      { task: '1', completed: true },
+      { task: '1', completed: false },
+      { task: '1', name: '새 제목' },
+      { task: '1', due_on: '2026-12-23' },
+      { task: '1', due_on: null },
+    ])
+    await pane.press({ key: 'asana-back' })
+    await wait(50)
+    expect(JSON.stringify(await pane.drawn())).toContain('새 제목')
+    await pane.unmount()
+  })
+
+  test('설명 고치기: 서식은 두고 바뀐 글자만 보내고, 그사이 설명이 바뀌었으면 덮어쓰지 않는다', KO, async ($, on) => {
+    const task: Record<string, unknown> = { gid: '1', name: '일', html_notes: '<body><strong>굵은</strong> 글</body>' }
+    const { writes, toasts } = fakeAsana(on, { task })
+    const pane = await openPane($)
+    await pane.press({ key: 'asana-task-1' })
+    await wait(50)
+    await pane.press({ key: 'asana-fix-notes' })
+    await wait(50)
+    expect(JSON.stringify(await pane.drawn())).toContain('"value":"굵은 글"')
+    await pane.input({ key: await keyOf(pane, 'asana-task-edit'), text: '굵은 글씨' })
+    await wait(50)
+    expect(writes).toEqual([{ tool: 'update_tasks', args: { tasks: [{ task: '1', html_notes: '<body><strong>굵은</strong> 글씨</body>' }] } }])
+    expect(JSON.stringify(await pane.drawn())).not.toContain('asana-task-edit')
+
+    await pane.press({ key: 'asana-fix-notes' })
+    await wait(50)
+    task.html_notes = '<body>다른 사람이 고침</body>'
+    await pane.input({ key: await keyOf(pane, 'asana-task-edit'), text: '내가 고친 글' })
+    await wait(50)
+    expect(writes.length).toBe(1)
+    expect(toasts.at(-1)).toContain('그사이 Asana 에서 설명이 바뀌어')
+    expect(JSON.stringify(await pane.drawn())).toContain('"value":"내가 고친 글"')
+
+    // 빈 설명에도 쓴다
+    task.html_notes = '<body></body>'
+    await pane.press({ key: 'asana-fix-notes' })
+    await pane.press({ key: 'asana-reload' })
+    await wait(50)
+    await pane.press({ key: 'asana-fix-notes' })
+    await wait(50)
+    await pane.input({ key: await keyOf(pane, 'asana-task-edit'), text: '첫 설명\n<둘째>' })
+    await wait(50)
+    expect(writes.at(-1)?.args).toEqual({ tasks: [{ task: '1', html_notes: '<body>첫 설명\n&lt;둘째&gt;</body>' }] })
     await pane.unmount()
   })
 

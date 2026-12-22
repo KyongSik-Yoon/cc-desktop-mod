@@ -90,7 +90,7 @@ Claude 가 한 턴에 쓴 마크다운 문서는 턴이 끝나면 미리보기 �
 
 쓰는 것만 설치하면 됩니다. desk-look 자신은 스스로 네트워크 요청을 하지 않고 MCP 서버도 부르지 않습니다.
 
-- [desk-asana](desk-asana/README.ko.md): 내 Asana 태스크를 패널로, 검색·댓글·상태
+- [desk-asana](desk-asana/README.ko.md): 내 Asana 태스크를 패널로: 검색·만들기·고치기·댓글
 - [desk-slack](desk-slack/README.ko.md): Slack DM 을 대화방으로, 답장, 띠의 안 읽은 수 칩
 - [desk-plan](desk-plan/README.ko.md): 계획 승인을 화면을 덮는 창 대신 입력창 위 카드로
 - [desk-review](desk-review/README.ko.md): `/simplify` 다음 `/code-review`, 결과는 옆 패널로

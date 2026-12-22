@@ -31,7 +31,7 @@
     {
       "name": "desk-asana",
       "source": "./desk-asana",
-      "description": "Your Asana tasks in a Claude Code side pane (/desk-asana): assigned tasks, workspace search, project tasks by section, details, comments, assignee, fields and status, through the Asana MCP server. Pairs with desk-look",
+      "description": "Your Asana tasks in a Claude Code side pane (/desk-asana): assigned tasks, workspace search, project tasks by section, creating, editing and commenting on tasks, through the Asana MCP server. Pairs with desk-look",
       "category": "productivity",
       "tags": [
         "mod",

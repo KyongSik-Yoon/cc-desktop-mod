@@ -1,4 +1,4 @@
-import type { AsanaComment, AsanaDetail, AsanaField, AsanaProject, AsanaServer, AsanaSubtask, AsanaTask, AsanaUser } from '../types'
+import type { AsanaComment, AsanaDetail, AsanaField, AsanaPick, AsanaProject, AsanaServer, AsanaSubtask, AsanaTask, AsanaUser } from '../types'
 import { T } from './i18n'
 
 // /desk-asana: 내게 할당된 Asana 태스크. 엔진에 이미 붙은 Asana MCP 서버를 그대로 쓴다($.mcp.call, 엔진의 연결·인증).
@@ -33,6 +33,12 @@ export const ASANA_TOOLS = {
     projects: 'asana_get_projects',
     tasks: 'asana_get_tasks',
   },
+} as const
+
+// 새 태스크 만들기와 섹션 목록. 서버를 고르는 위 목록과 따로 둔다: deny 규칙으로 만들기만 막아도 패널은 열리고 그 호출만 실패한다.
+const MAKE_TOOLS = {
+  v2: { create: 'create_tasks', sections: 'get_project' },
+  v1: { create: 'asana_create_task', sections: 'asana_get_project_sections' },
 } as const
 
 // 상세에 보이는 댓글 수. v2 get_task 는 최근 것부터 이만큼, v1 은 활동 100개에서 댓글만 골라 끝에서 이만큼.
@@ -554,13 +560,64 @@ export function storyPatch(html: string, edited: string): { html: string } | { e
   return { html: `<body>${out.join('')}</body>` }
 }
 
-// 담당자나 드롭다운 필드 하나를 바꾼다. v2 는 여러 태스크를 받는 배열, v1 의 custom_fields 는 JSON 글자.
-export function updateCall(server: AsanaServer, gid: string, change: { assignee: string } | { field: string; option: string }): AsanaCall {
+// 태스크에서 바꾸는 값 하나: 드롭다운 필드(field·option)이거나 Asana 의 키 그대로.
+export type TaskChange = { field: string; option: string } | { assignee: string } | { name: string } | { html_notes: string } | { completed: boolean } | { due_on: string | null }
+
+// v2 는 여러 태스크를 받는 배열, v1 의 custom_fields 는 JSON 글자.
+export function updateCall(server: AsanaServer, gid: string, change: TaskChange): AsanaCall {
+  const isV2 = server.dialect === 'v2'
   const fields = 'field' in change ? { [change.field]: change.option } : null
-  if (server.dialect === 'v2') {
-    return { tool: ASANA_TOOLS.v2.update, args: { tasks: [{ task: gid, ...(fields ? { custom_fields: fields } : { assignee: (change as { assignee: string }).assignee }) }] } }
-  }
-  return { tool: ASANA_TOOLS.v1.update, args: { task_id: gid, ...(fields ? { custom_fields: JSON.stringify(fields) } : { assignee: (change as { assignee: string }).assignee }) } }
+  const args = fields === null ? change : { custom_fields: isV2 ? fields : JSON.stringify(fields) }
+  return isV2 ? { tool: ASANA_TOOLS.v2.update, args: { tasks: [{ task: gid, ...args }] } } : { tool: ASANA_TOOLS.v1.update, args: { task_id: gid, ...args } }
+}
+
+// 바꾼 값을 이미 읽어 둔 목록 줄에도 넣는다(검색 결과는 다시 찾지 않는다). 완료를 바꾸면 작업 유형의 상태는 Asana 가 정하므로 비운다.
+export function patchTask(task: AsanaTask, change: TaskChange): AsanaTask {
+  if ('name' in change) return { ...task, name: change.name }
+  if ('due_on' in change) return { ...task, dueOn: change.due_on }
+  if ('completed' in change) return { ...task, isDone: change.completed, status: null }
+  return task
+}
+
+// 설명 고치기 직전과 저장 직전에 원문만 다시 읽는다.
+export function notesCall(server: AsanaServer, gid: string): AsanaCall {
+  const args = { task_id: gid, opt_fields: 'html_notes' }
+  return server.dialect === 'v2' ? { tool: ASANA_TOOLS.v2.task, args: { ...args, include_comments: false, include_subtasks: false } } : { tool: ASANA_TOOLS.v1.task, args }
+}
+
+export function toNotesHtml(json: unknown): string | null {
+  return str((dataOf(json) as { html_notes?: unknown } | undefined)?.html_notes)
+}
+
+export type NewTask = { name: string; notes: string; parent: string | null; project: string | null; section: string | null; assignee: string | null; dueOn: string | null }
+
+// 비운 값은 보내지 않는다. 프로젝트도 상위 태스크도 없으면 내 태스크이고, v2 는 그때 default_assignee 를 요구한다.
+export function createCall(server: AsanaServer, task: NewTask): AsanaCall {
+  const values = { name: task.name, notes: task.notes, parent: task.parent, project_id: task.project, section_id: task.project === null ? null : task.section, assignee: task.assignee, due_on: task.dueOn }
+  const args = Object.fromEntries(Object.entries(values).filter(([, value]) => value !== null && value !== ''))
+  const tool = MAKE_TOOLS[server.dialect].create
+  if (server.dialect === 'v1') return { tool, args }
+  const isLoose = task.project === null && task.parent === null
+  return { tool, args: { ...(isLoose ? { default_assignee: task.assignee ?? 'me' } : {}), tasks: [args] } }
+}
+
+// 만든 태스크의 gid. v2 는 만든 것들의 배열, v1 은 태스크 하나.
+export function createdGid(json: unknown): string | null {
+  const data = dataOf(json)
+  return str(((Array.isArray(data) ? data[0] : data) as { gid?: unknown } | undefined)?.gid)
+}
+
+export function sectionsCall(server: AsanaServer, project: string): AsanaCall {
+  const tool = MAKE_TOOLS[server.dialect].sections
+  return { tool, args: server.dialect === 'v2' ? { project_id: project, include_sections: true, opt_fields: 'gid' } : { project_id: project } }
+}
+
+// v2 는 프로젝트 안의 sections, v1 은 섹션 배열. 이름 없는 기본 섹션은 고를 것이 없어 뺀다.
+export function toSections(json: unknown): AsanaPick[] {
+  const data = dataOf(json)
+  const list = Array.isArray(data) ? data : (data as { sections?: unknown } | undefined)?.sections
+  if (!Array.isArray(list)) return []
+  return (list as Named[]).filter(item => typeof item?.gid === 'string' && typeof item.name === 'string' && item.name !== 'Untitled section').map(item => ({ gid: item?.gid as string, name: item?.name as string }))
 }
 
 // 나(gid). 프로젝트 멤버에 내가 있는지 견준다. v1 asana_get_user 는 인자가 없으면 나다.
@@ -808,6 +865,32 @@ export function dueChip(dueOn: string | null, today: string): { text: string; le
   const [year, month, day] = dueOn.split('-')
   const text = year === today.slice(0, 4) ? `${Number(month)}/${Number(day)}` : `${year}/${Number(month)}/${Number(day)}`
   return { text, level: dueOn < today ? 'danger' : 'muted' }
+}
+
+const dayText = (at: number) => new Date(at).toISOString().slice(0, 10)
+const dayAt = (day: string) => Date.parse(`${day}T00:00:00Z`)
+
+// 마감일 칸의 글: 2026-12-24, 12/24, 12-24, 12월 24일. 해가 없으면 오늘에서 가까운 쪽(12월에 쓴 1/5 는 내년). 없는 날짜면 null.
+export function parseDue(text: string, today: string): string | null {
+  const match = /^(?:(\d{4})\s*[-./년]\s*)?(\d{1,2})\s*[-./월]\s*(\d{1,2})\s*[.일]?$/.exec(text.trim())
+  if (!match) return null
+  const [, year, month, day] = match
+  const at = (y: number) => {
+    const text = `${y}-${month?.padStart(2, '0')}-${day?.padStart(2, '0')}`
+    return Number.isNaN(dayAt(text)) || dayText(dayAt(text)) !== text ? null : text
+  }
+  if (year !== undefined) return at(Number(year))
+  const now = Number(today.slice(0, 4))
+  const gap = (value: string) => Math.abs(dayAt(value) - dayAt(today))
+  const near = [now, now + 1, now - 1].map(at).filter((value): value is string => value !== null)
+  return near.sort((a, b) => gap(a) - gap(b))[0] ?? null
+}
+
+// 한 번에 고르는 마감일: 오늘, 내일, 다음 주 월요일.
+export function duePresets(today: string): { today: string; tomorrow: string; monday: string } {
+  const at = dayAt(today)
+  const DAY = 86_400_000
+  return { today, tomorrow: dayText(at + DAY), monday: dayText(at + (((8 - new Date(at).getUTCDay()) % 7) || 7) * DAY) }
 }
 
 // 로컬 날짜(YYYY-MM-DD). Asana 의 due_on 은 날짜만이라 사람 시간대의 오늘과 견준다.

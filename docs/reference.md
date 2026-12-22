@@ -124,7 +124,7 @@ The current branch's PR (GitHub, through `gh`) or MR (GitLab, through `glab`):
 
 Since 0.55.0 the Asana and Slack panes are their own plugins in this marketplace. desk-look works with or without them; with them, `/desk-fold` folds their panes too, they follow desk-look's language, and desk-slack's unread count shows as the `✉ N` chip in desk-look's band.
 
-- [desk-asana](../desk-asana/README.md): `/desk-asana`, your Asana tasks, a search across the workspace and your projects' tasks by section, with details, comments, assignee, dropdown fields and status
+- [desk-asana](../desk-asana/README.md): `/desk-asana`, your Asana tasks, a search across the workspace and your projects' tasks by section, with details, comments, creating and editing tasks
 - [desk-slack](../desk-slack/README.md): `/desk-slack`, the Slack DMs and group DMs sent to you as conversations, replying, and a notification when a new one arrives
 
 Coming from an earlier desk-look: install the one you use ([More plugins](../README.md#more-plugins-from-the-same-marketplace)), and if you had set an Asana personal access token, set it again under `/plugin configure desk-asana@cc-desktop-mod`. desk-look shows this once when it finds an Asana or Slack MCP server without the plugin.
