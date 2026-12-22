@@ -9,7 +9,7 @@ import { cellWidth, codeSource, columnWidths, inlineWidth, parseBlocks, parseInl
 import { previewOf, previewPatchKey, sourcePatch } from '../hooks/preview'
 import { commentContext, isStale } from '../hooks/comments'
 import { previewHtml } from '../hooks/preview-html'
-import { scrollBar, treeRows } from '../hooks/jumps'
+import { keepRows, scrollBar, treeRows } from '../hooks/jumps'
 import { blockHeight, diffBlocks, diffPalette, diffRows, gutterWidth, isTruecolor, openGaps, parseHunks, rowHeight, windowPlan, wordSpan, WRAP_ROWS, wrapLine } from '../hooks/diffview'
 import { branchChoices, matchesPath } from '../hooks/gitview'
 import { advanceSeries, areaRow, brailleLine, bucketMax, cpuTop, formatBytes, orderSessions, procStatOf, sessionFileOf } from '../hooks/monitor'
@@ -5565,6 +5565,42 @@ describe('미리보기 패널', () => {
     await far.unmount()
   })
 
+  test('그려진 보기는 같은 구간에서 본문을 다시 쓰되, 치던 글·댓글·문서·폭이 바뀌면 새로 만든다', KO, async ($, on) => {
+    const files: Record<string, string> = { '/repo/A.md': ['# 가', '', '첫 문단', '', ...Array.from({ length: 60 }, (_, i) => `문단${i}\n`)].join('\n') }
+    docWorld(on, files)
+    const open = () => $.tool.call({ tool: 'mcp__desk-look__preview', path: '/repo/A.md' } as never)
+    await open()
+    const mount = (offset: number, bodyColumns = 70) =>
+      $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'Pane', requestId: 'desk-preview', viewport: VIEWPORT, props: { title: 'A.md', isFocused: true, bodyColumns, scroll: { offset, bodyRows: 20 } } as never })
+    const drawn = async (offset: number, bodyColumns?: number) => {
+      const pane = await mount(offset, bodyColumns)
+      const tree = JSON.stringify(await pane.drawn())
+      await pane.unmount()
+      return tree
+    }
+    await drawn(0)
+    // 다시 쓴 본문의 버튼도 눌린다
+    const reused = await mount(3)
+    await reused.press({ key: 'note-2' })
+    const input = (await reused.find({ type: 'Input' })) as { key?: string } | undefined
+    await reused.unmount()
+    const typing = await mount(0)
+    expect(await typing.find({ type: 'Input', key: input?.key })).toBeDefined()
+    await typing.input({ key: input?.key ?? '', text: '이유는?' })
+    await typing.unmount()
+    expect(await drawn(0)).toContain('이유는?')
+    expect(await drawn(3)).toContain('이유는?')
+    const noted = await mount(3)
+    const remove = (await noted.find({ type: 'Button', text: '✕' })) as { key?: string } | undefined
+    await noted.press({ key: remove?.key ?? '' })
+    await noted.unmount()
+    expect(await drawn(0)).not.toContain('이유는?')
+    expect(await drawn(0, 50)).not.toBe(await drawn(0, 70))
+    files['/repo/A.md'] = files['/repo/A.md']!.replace('첫 문단', '바뀐 문단')
+    await open()
+    expect(await drawn(0)).toContain('바뀐 문단')
+  })
+
   test('원문 줄 보기는 줄 번호 버튼을 창 둘레(위아래 반 화면 더)에만 단다', KO, async ($, on) => {
     const files: Record<string, string> = { '/repo/LONG.md': Array.from({ length: 800 }, (_, i) => `줄 ${i + 1}`).join('\n') }
     docWorld(on, files)
@@ -5631,13 +5667,17 @@ describe('미리보기 패널', () => {
     expect(treeRows(box({ flexDirection: 'column', rowGap: 1 }, text('a'), text('b'), text('c')), 40)).toBe(5)
     expect(treeRows(box({}, text('a'), box({ flexDirection: 'column' }, text('b'), text('c'))), 40)).toBe(2)
     expect(treeRows(box({ flexDirection: 'column' }, box({ height: 7 }), box({ display: 'none' }, text('x')), box({ position: 'absolute' }, text('y'))), 40)).toBe(7)
-    // 낱말 단위로 접고, 폭보다 긴 낱말은 자른다. 코드는 글자에서 접는다. 폭이 정해진 상자는 그 폭으로, 인용은 왼쪽 한 칸만 좁다.
+    // 낱말 단위로 접고, 폭보다 긴 낱말은 자른다. 코드는 글자에서 접는다. 폭이 정해진 상자는 그 폭으로, 인용은 양옆 한 칸씩 좁다.
     expect(treeRows(text('aaaa bbbb cccc'), 10)).toBe(2)
     expect(treeRows(text('aaaaaa bbbbbb cccccc'), 10)).toBe(3)
     expect(treeRows(text('ab cccccccccccc'), 10)).toBe(2)
     expect(treeRows({ type: 'Code', props: { source: 'aaaaaa bbbbbb cccccc', wrap: 'wrap' } }, 10)).toBe(2)
     expect(treeRows(box({}, box({ width: 5 }, text('aaaa bbbb')), text('x')), 40)).toBe(2)
-    expect(treeRows(box({ flexDirection: 'column', borderStyle: 'quote' }, text('a'.repeat(39))), 40)).toBe(3)
+    expect(treeRows(box({ flexDirection: 'column', borderStyle: 'quote' }, text('a'.repeat(38))), 40)).toBe(3)
+    expect(treeRows(box({ flexDirection: 'column', borderStyle: 'quote' }, text('a'.repeat(39))), 40)).toBe(4)
+    // 맡긴 덩어리는 센 값을 다시 쓰되 폭이 바뀌면 다시 센다
+    const kept = keepRows(box({ flexDirection: 'column' }, text('aaaa bbbb cccc')))
+    expect([treeRows(kept, 10), treeRows(kept, 10), treeRows(kept, 5), treeRows(kept, 40)]).toEqual([2, 2, 3, 1])
     // 40칸에 50칸 글은 두 줄, 한글 30자(60칸)도 두 줄, 줄바꿈은 따로, 자르는 글은 한 줄
     expect(treeRows(text('x'.repeat(50)), 40)).toBe(2)
     expect(treeRows(text('가'.repeat(30)), 40)).toBe(2)

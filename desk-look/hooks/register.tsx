@@ -29,7 +29,7 @@ import type { MergeAction, MergeResult, Ran } from './pr'
 import { LOG_FORMAT, MAX_COMMITS, SCOPES, baseCandidates, branchChoices, matchesPath, parseCommits, scopeLabel, scopeOf } from './gitview'
 import { T, currentLang, langFromConfig, langSetting, setLang, type Lang } from './i18n'
 import { previewHtml } from './preview-html'
-import { jumpsTop, learnRows, withJumps, type PaneSite } from './jumps'
+import { jumpsTop, keepRows, learnRows, withJumps, type PaneSite } from './jumps'
 import { PREVIEW_PANE, PREVIEW_ROOM, PREVIEW_TOOL, answerPath, fileName, isAnswer, isDocComment, isMarkdown, isPrivate, previewOf, previewPatchKey, previewTool, sourceLines, sourcePatch } from './preview'
 
 export { cellWidth } from './markdown'
@@ -3063,6 +3063,9 @@ function heightsOf(text: string, look: string) {
   return previewHeights
 }
 
+// 그려진 보기에서 마지막으로 만든 본문. 엔진은 굴릴 때마다 훅을 다시 부르는데, 창이 같은 구간 안이면 본문이 같다.
+let previewBody: { text: string; key: string; node: JSX.Element } | null = null
+
 // 그려진 보기의 줄 댓글: 덩어리마다 왼쪽에 ✎, 고른 덩어리 밑에 입력칸, 단 댓글은 그 끝 줄이 든 덩어리 밑에.
 // 댓글은 원문 줄 보기의 것과 같다(원문 줄 범위로 적는다). 덩어리에 들지 않는 줄(빈 줄·가로줄)에 단 것은 바로 앞 덩어리 밑에 둔다.
 function previewNotes($: EngineInterface, els: Els, file: PreviewFile, text: string, draft: CommentDraft | null, comments: LineComment[], width: number, view: MarkdownView | undefined, fill?: string) {
@@ -5154,7 +5157,7 @@ export const register: Register = (on, options) => {
   // 컨텍스트 패널: /context 의 항목별 내역을 막대로, 그 아래 사용 한도와 비용.
   // 미리보기 패널: 머리에 문서 이름·폴더와 r(다시 읽기)·d(변경 보기), 본문은 대화 답변과 같은 렌더러의 문서 모드.
   // 데스크톱 앱은 제 마크다운이 이미 데스크톱 모양이라 엔진 Markdown 으로 둔다.
-  on('ui.render', { component: 'Pane', requestId: PREVIEW_PANE }, async ($, e) => {
+  on('ui.render', { component: 'Pane', requestId: PREVIEW_PANE }, async ($, e, next) => {
     const file = await read($, previewFile)
     if (e.surface !== 'terminal') {
       const { Box, Text, Markdown } = $.ui.resolve(e)
@@ -5211,8 +5214,13 @@ export const register: Register = (on, options) => {
         seen && seen.bodyRows > 0 && sizes.isExact
           ? { offset: Math.floor(seen.offset / half) * half, bodyRows: seen.bodyRows + half, margin: half, top: jumpsTop(PREVIEW_PANE) + 3 + (isTwoRows ? 1 : 0), heights: sizes.heights }
           : undefined
+      // 댓글을 쓰는 동안은 입력칸이 그때그때의 글을 들고 있어야 해서 다시 쓰지 않는다.
+      const mine = comments.filter(comment => comment.patch === previewPatchKey(file.path))
+      const place = view && [view.offset, view.bodyRows, view.top]
+      const key = draft?.patch === previewPatchKey(file.path) ? null : JSON.stringify([file.path, columns, face?.bubble, T.previewComment, place, mine])
+      if (key !== null && previewBody?.key === key && previewBody.text === text) return previewBody.node
       const { notes, stale } = previewNotes($, els, file, text, draft, comments, columns, view, face?.bubble)
-      return (
+      const node = keepRows(
         <Box flexDirection="column">
           {renderMarkdown(text, els, { ...COLORS, ...(face ? { codeBg: face.bubble } : {}) }, columns - 1, {
             document: true,
@@ -5221,8 +5229,11 @@ export const register: Register = (on, options) => {
           })}
           {stale.length > 0 && <Box height={1} />}
           {stale}
-        </Box>
+        </Box>,
       )
+      // 버려진 그리기의 $ 는 호출이 취소되므로, 그 $ 를 쥔 버튼은 남기지 않는다.
+      previewBody = key === null || next.signal.aborted ? null : { text, key, node }
+      return node
     }
     const buttonRow = (
       <Box key="preview-buttons" columnGap={2} flexShrink={0}>

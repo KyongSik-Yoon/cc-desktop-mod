@@ -196,7 +196,25 @@ export function wrapRows(line: string, columns: number): number {
 
 // 트리가 차지할 줄 수 어림(Yoga 를 흉내 낸 대강): 세로 Box 는 자식 합과 간격, 가로 Box 는 가장 높은 자식,
 // 높이가 정해진 Box 는 그 높이, 절대 위치·숨긴 Box 는 0, 글은 폭으로 나눠 접는다.
+// keepRows 로 맡긴 덩어리는 같은 폭이면 다시 세지 않는다: 같은 트리를 굴릴 때마다 다시 내는 패널에서
+// 줄바꿈 흉내가 휠 한 칸 비용의 큰 몫이었다. 트리는 만든 뒤 고치지 않으므로 값이 낡지 않는다.
+const keptRows = new WeakMap<object, { columns: number; rows: number }>()
+export function keepRows<T extends object>(node: T): T {
+  keptRows.set(node, { columns: -1, rows: 0 })
+  return node
+}
+
 export function treeRows(node: unknown, columns: number): number {
+  const kept = node !== null && typeof node === 'object' ? keptRows.get(node) : undefined
+  if (!kept) return countRows(node, columns)
+  if (kept.columns !== columns) {
+    kept.rows = countRows(node, columns)
+    kept.columns = columns
+  }
+  return kept.rows
+}
+
+function countRows(node: unknown, columns: number): number {
   if (typeof node === 'string' || typeof node === 'number') return wrapped(String(node), columns, true)
   if (!node || typeof node !== 'object') return 0
   if (Array.isArray(node)) return node.reduce((sum: number, child) => sum + treeRows(child, columns), 0)
@@ -219,10 +237,10 @@ export function treeRows(node: unknown, columns: number): number {
     case 'Markdown':
       return outer + wrapped(String(props.text ?? ''), columns, true)
   }
-  // 인용 테두리(quote)는 폭은 왼쪽 한 칸만, 높이는 다른 테두리처럼 위아래 한 줄씩 쓴다.
+  // 인용 테두리(quote)는 왼쪽 막대만 보이지만 자리는 다른 테두리처럼 네 변 모두 한 칸씩 쓴다(폭 57·71·73칸 실측).
   const border = props.borderStyle ? 2 : 0
   const own = typeof props.width === 'number' ? Math.min(props.width, columns) : columns
-  const inner = Math.max(1, own - edge(props, 'padding', 'Left') - edge(props, 'padding', 'Right') - (props.borderStyle === 'quote' ? 1 : border))
+  const inner = Math.max(1, own - edge(props, 'padding', 'Left') - edge(props, 'padding', 'Right') - border)
   const kids = childrenOf(element).filter(child => {
     const childProps = (child as Node)?.props
     return !childProps || (childProps.display !== 'none' && childProps.position !== 'absolute')
