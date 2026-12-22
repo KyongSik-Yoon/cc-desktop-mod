@@ -105,3 +105,25 @@ export function isStale(comment: LineComment, lines: ReadonlyArray<string>): boo
     return now === undefined || untab(now) !== line.text
   })
 }
+
+// 보낸 댓글을 프롬프트 밑에 남기는 줄(대화 기록의 desk-look.comments 행)에 적는 것: 어디에 단 말인지와 그 말.
+export type SentComment = { at: string; body: string }
+// 행 하나의 data 한도(10만 자)를 넘기지 않게 말마다 자른다. 모델에게 간 원문은 그대로다.
+const SENT_BODY_MAX = 2000
+const SENT_MAX = 40
+
+// 답변 줄은 파일이 없어 줄 범위만, 나머지는 파일 이름과 범위.
+export function sentComments(comments: ReadonlyArray<LineComment>): SentComment[] {
+  return comments.slice(0, SENT_MAX).map(comment => {
+    const range = rangeLabel(comment.lines)
+    const at = isAnswer(comment.path) ? range : `${comment.path.split('/').at(-1) ?? comment.path}:${range}`
+    return { at, body: comment.body.length > SENT_BODY_MAX ? `${comment.body.slice(0, SENT_BODY_MAX)}…` : comment.body }
+  })
+}
+
+// 대화 기록에서 읽은 data. 모양이 다르면 빈 목록(부르는 쪽은 행의 글을 그대로 둔다).
+export function readSent(data: unknown): SentComment[] {
+  const list = (data as { comments?: unknown } | null | undefined)?.comments
+  if (!Array.isArray(list)) return []
+  return list.filter((item): item is SentComment => typeof item?.at === 'string' && typeof item?.body === 'string')
+}
