@@ -5,11 +5,11 @@ import { setLang } from '../hooks/i18n'
 
 import { bubbleEdges, bubbleRows, cardFor, chinLabel, describeCalls, formatElapsed, spinnerDots, spinnerWord, lineChange, mergeEdit, diffStat, editHunk, patchOf, askAnswer, parseDiff, planRow, summarize, wrapText } from '../hooks/register'
 import { agentDetailOf, applyNotices, backgroundTaskOf, dismissAgents, exitStatusOf, mergeAgents, modelLabel, orderAgents, outputFileOf, parseNotices, stepTokens, tailOf } from '../hooks/agents'
-import { cellWidth, codeSource, columnWidths, inlineWidth, parseBlocks, parseInline, plainText, renderMarkdown, splitFrontMatter } from '../hooks/markdown'
+import { cellWidth, codeSource, columnWidths, inlineWidth, parseBlocks, parseInline, plainText, renderMarkdown, splitFrontMatter, noteLines } from '../hooks/markdown'
 import { previewOf, previewPatchKey, sourcePatch } from '../hooks/preview'
 import { commentContext, isStale } from '../hooks/comments'
 import { previewHtml } from '../hooks/preview-html'
-import { scrollBar, treeRows } from '../hooks/jumps'
+import { keepRows, scrollBar, treeRows } from '../hooks/jumps'
 import { blockHeight, diffBlocks, diffPalette, diffRows, gutterWidth, isTruecolor, openGaps, parseHunks, rowHeight, windowPlan, wordSpan, WRAP_ROWS, wrapLine } from '../hooks/diffview'
 import { branchChoices, matchesPath } from '../hooks/gitview'
 import { advanceSeries, areaRow, brailleLine, bucketMax, cpuTop, formatBytes, orderSessions, procStatOf, sessionFileOf } from '../hooks/monitor'
@@ -5427,7 +5427,7 @@ describe('미리보기 패널', () => {
     // 다른 문서를 열면 그려진 보기로 돌아간다
     files['/repo/B.md'] = '# B'
     await $.tool.call({ tool: 'mcp__desk-look__preview', path: '/repo/B.md' } as never)
-    expect(await pane.find({ type: 'Button', text: '✎ 줄 댓글' })).toBeDefined()
+    expect(await pane.find({ type: 'Button', text: '≡ 줄 번호로' })).toBeDefined()
     await pane.unmount()
   })
 
@@ -5458,7 +5458,7 @@ describe('미리보기 패널', () => {
     expect(await place(140)).toBe('inline')
   })
 
-  test('턴 끝 줄의 ✎ 칩: 그 턴의 답변을 원문 줄로 열어 줄 댓글을 달고, 다음 프롬프트에 답변 줄로 붙는다', KO, async ($, on) => {
+  test('턴 끝 줄의 ✎ 칩: 그 턴의 답변을 미리보기로 열어 줄 댓글을 달고, 다음 프롬프트에 답변 줄로 붙는다', KO, async ($, on) => {
     const sent: { context?: readonly string[] }[] = []
     const answer = '**판정**: 맞아요\n\n- 하나\n- 둘'
     const opened = docWorld(on, {}, gitStub, answer)
@@ -5476,10 +5476,10 @@ describe('미리보기 패널', () => {
     await wait(30)
     expect(opened.at(-1)).toEqual({ id: 'desk-preview', title: 'Claude 의 답변' })
     const pane = await $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'Pane', requestId: 'desk-preview', viewport: VIEWPORT, props: { title: 'x', isFocused: true, bodyColumns: 70 } as never })
-    // 처음부터 원문 줄 보기이고, 파일에만 있는 버튼은 없다
-    expect(JSON.stringify(await pane.drawn())).toContain('**판정**: 맞아요')
+    // 그려진 보기로 열리고, 파일에만 있는 버튼은 없다
+    expect(JSON.stringify(await pane.drawn())).not.toContain('**판정**')
     for (const key of ['preview-reload', 'preview-changes', 'preview-browser']) expect(await pane.find({ type: 'Button', key })).toBeUndefined()
-    await pane.press({ key: 'src.0.0.p2' })
+    await pane.press({ key: 'note-2' })
     const input = (await pane.find({ type: 'Input' })) as { key?: string } | undefined
     await pane.input({ key: input?.key ?? '', text: '왜 하나뿐?' })
     expect(JSON.stringify(await pane.drawn())).toContain('✎ 3')
@@ -5495,6 +5495,110 @@ describe('미리보기 패널', () => {
     expect(JSON.stringify(await pane.drawn())).not.toContain('✎ 3')
     await pane.unmount()
     await row.unmount()
+  })
+
+  test('순수 함수: 그려진 문서의 덩어리마다 원문 줄 범위(front matter·하위 목록·여러 줄 문단·CRLF)', KO, () => {
+    const doc = ['---', 'a: 1', '---', '# 제목', '', '문단 첫 줄', '이어진 줄', '', '- 하나', '  이어서', '  - 하위', '- [ ] 할 일', '', '  둘째 문단', '', '---', '', '```ts', 'x', '', 'y', '```', '| a | b |', '|---|---|', '| 1 | 2 |', '', '> 인용', '> 둘째', '', '1. 하나', '2. 둘'].join('\n')
+    const expected = [[3, 3], [5, 6], [8, 9], [10, 10], [11, 11], [13, 13], [17, 21], [22, 24], [26, 27], [29, 29], [30, 30]]
+    expect(noteLines(doc)).toEqual(expected)
+    expect(noteLines(doc.replaceAll('\n', '\r\n'))).toEqual(expected)
+  })
+
+  test('그려진 보기: 문단·항목의 ✎ 를 눌러 댓글을 달면 그 덩어리 밑에 남고, 원문 줄 보기와 다음 프롬프트에 같은 댓글로 간다', KO, async ($, on) => {
+    const sent: { context?: readonly string[] }[] = []
+    docWorld(on, { '/repo/PLAN.md': ['# 계획', '', '여러 줄', '문단', '', '- 하나', '  - 하위', '- 둘'].join('\n') })
+    on('prompt.submit', ($, e) => {
+      sent.push({ context: e.context })
+      return e as never
+    })
+    await $.tool.call({ tool: 'mcp__desk-look__preview', path: '/repo/PLAN.md' } as never)
+    const pane = await $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'Pane', requestId: 'desk-preview', viewport: VIEWPORT, props: { title: 'PLAN.md', isFocused: true, bodyColumns: 70 } as never })
+    for (const line of [0, 2, 5, 6, 7]) expect(await pane.find({ type: 'Button', key: `note-${line}` })).toBeDefined()
+    // 다른 덩어리를 누르면 옮겨 가고, 같은 덩어리를 다시 누르면 닫힌다
+    await pane.press({ key: 'note-2' })
+    expect(JSON.stringify(await pane.find({ type: 'Input' }))).toContain('3–4번 줄')
+    await pane.press({ key: 'note-6' })
+    expect(JSON.stringify(await pane.find({ type: 'Input' }))).toContain('7번 줄')
+    await pane.press({ key: 'note-6' })
+    expect(await pane.find({ type: 'Input' })).toBeUndefined()
+    await pane.press({ key: 'note-6' })
+    // 입력칸은 하위 항목 밑에
+    const open = JSON.stringify(await pane.drawn())
+    expect(open.indexOf('하위')).toBeLessThan(open.indexOf('comment-clear'))
+    expect(open.indexOf('comment-clear')).toBeLessThan(open.indexOf('"둘"'))
+    const input = (await pane.find({ type: 'Input' })) as { key?: string } | undefined
+    await pane.input({ key: input?.key ?? '', text: '왜?' })
+    expect(JSON.stringify(await pane.drawn())).toContain('✎ 7')
+    await pane.press({ key: 'preview-source' })
+    expect(JSON.stringify(await pane.drawn())).toContain('✎ 7')
+    await $.prompt.submit({ text: '고쳐줘', origin: { kind: 'composer' }, wait: false } as never)
+    expect(sent.at(-1)?.context?.join('\n')).toContain('/repo/PLAN.md:7\n```\n7   - 하위\n```\n왜?')
+    await pane.unmount()
+  })
+
+  test('그려진 보기는 창 둘레만 그리고 나머지는 같은 높이의 빈 상자로(쓰던 입력칸은 창 밖이어도 남는다)', KO, async ($, on) => {
+    const doc = Array.from({ length: 200 }, (_, i) => (i % 4 === 0 ? `## 절${i}` : i % 4 === 1 ? `- 항목${i}\n  - ${'하위 '.repeat(30)}${i}` : `문단${i} ${'글자 '.repeat(i % 50)}`)).join('\n\n')
+    docWorld(on, { '/repo/LONG.md': doc })
+    await $.tool.call({ tool: 'mcp__desk-look__preview', path: '/repo/LONG.md' } as never)
+    const mount = (scroll?: { offset: number; bodyRows: number }) =>
+      $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'Pane', requestId: 'desk-preview', viewport: VIEWPORT, props: { title: 'LONG.md', isFocused: true, bodyColumns: 70, ...(scroll ? { scroll } : {}) } as never })
+    const whole = await mount()
+    const all = await whole.drawn()
+    expect(JSON.stringify(all)).toContain('문단199')
+    await whole.unmount()
+    // 긴 패널은 버튼 두 줄이 더 붙는다
+    const rows = treeRows(all, 70) + 2
+    for (const offset of [0, 200, rows - 20]) {
+      const pane = await mount({ offset, bodyRows: 20 })
+      const tree = await pane.drawn()
+      expect(treeRows(tree, 70)).toBe(rows)
+      expect(JSON.stringify(tree).length).toBeLessThan(JSON.stringify(all).length / 4)
+      expect(JSON.stringify(tree).includes('절0"')).toBe(offset === 0)
+      expect(JSON.stringify(tree).includes('문단199')).toBe(offset > 200)
+      await pane.unmount()
+    }
+    const near = await mount({ offset: 0, bodyRows: 20 })
+    await near.press({ key: 'note-0' })
+    await near.unmount()
+    const far = await mount({ offset: 200, bodyRows: 20 })
+    expect(await far.find({ type: 'Input' })).toBeDefined()
+    await far.unmount()
+  })
+
+  test('그려진 보기는 같은 구간에서 본문을 다시 쓰되, 치던 글·댓글·문서·폭이 바뀌면 새로 만든다', KO, async ($, on) => {
+    const files: Record<string, string> = { '/repo/A.md': ['# 가', '', '첫 문단', '', ...Array.from({ length: 60 }, (_, i) => `문단${i}\n`)].join('\n') }
+    docWorld(on, files)
+    const open = () => $.tool.call({ tool: 'mcp__desk-look__preview', path: '/repo/A.md' } as never)
+    await open()
+    const mount = (offset: number, bodyColumns = 70) =>
+      $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'Pane', requestId: 'desk-preview', viewport: VIEWPORT, props: { title: 'A.md', isFocused: true, bodyColumns, scroll: { offset, bodyRows: 20 } } as never })
+    const drawn = async (offset: number, bodyColumns?: number) => {
+      const pane = await mount(offset, bodyColumns)
+      const tree = JSON.stringify(await pane.drawn())
+      await pane.unmount()
+      return tree
+    }
+    await drawn(0)
+    // 다시 쓴 본문의 버튼도 눌린다
+    const reused = await mount(3)
+    await reused.press({ key: 'note-2' })
+    const input = (await reused.find({ type: 'Input' })) as { key?: string } | undefined
+    await reused.unmount()
+    const typing = await mount(0)
+    expect(await typing.find({ type: 'Input', key: input?.key })).toBeDefined()
+    await typing.input({ key: input?.key ?? '', text: '이유는?' })
+    await typing.unmount()
+    expect(await drawn(0)).toContain('이유는?')
+    expect(await drawn(3)).toContain('이유는?')
+    const noted = await mount(3)
+    const remove = (await noted.find({ type: 'Button', text: '✕' })) as { key?: string } | undefined
+    await noted.press({ key: remove?.key ?? '' })
+    await noted.unmount()
+    expect(await drawn(0)).not.toContain('이유는?')
+    expect(await drawn(0, 50)).not.toBe(await drawn(0, 70))
+    files['/repo/A.md'] = files['/repo/A.md']!.replace('첫 문단', '바뀐 문단')
+    await open()
+    expect(await drawn(0)).toContain('바뀐 문단')
   })
 
   test('원문 줄 보기는 줄 번호 버튼을 창 둘레(위아래 반 화면 더)에만 단다', KO, async ($, on) => {
@@ -5563,6 +5667,17 @@ describe('미리보기 패널', () => {
     expect(treeRows(box({ flexDirection: 'column', rowGap: 1 }, text('a'), text('b'), text('c')), 40)).toBe(5)
     expect(treeRows(box({}, text('a'), box({ flexDirection: 'column' }, text('b'), text('c'))), 40)).toBe(2)
     expect(treeRows(box({ flexDirection: 'column' }, box({ height: 7 }), box({ display: 'none' }, text('x')), box({ position: 'absolute' }, text('y'))), 40)).toBe(7)
+    // 낱말 단위로 접고, 폭보다 긴 낱말은 자른다. 코드는 글자에서 접는다. 폭이 정해진 상자는 그 폭으로, 인용은 양옆 한 칸씩 좁다.
+    expect(treeRows(text('aaaa bbbb cccc'), 10)).toBe(2)
+    expect(treeRows(text('aaaaaa bbbbbb cccccc'), 10)).toBe(3)
+    expect(treeRows(text('ab cccccccccccc'), 10)).toBe(2)
+    expect(treeRows({ type: 'Code', props: { source: 'aaaaaa bbbbbb cccccc', wrap: 'wrap' } }, 10)).toBe(2)
+    expect(treeRows(box({}, box({ width: 5 }, text('aaaa bbbb')), text('x')), 40)).toBe(2)
+    expect(treeRows(box({ flexDirection: 'column', borderStyle: 'quote' }, text('a'.repeat(38))), 40)).toBe(3)
+    expect(treeRows(box({ flexDirection: 'column', borderStyle: 'quote' }, text('a'.repeat(39))), 40)).toBe(4)
+    // 맡긴 덩어리는 센 값을 다시 쓰되 폭이 바뀌면 다시 센다
+    const kept = keepRows(box({ flexDirection: 'column' }, text('aaaa bbbb cccc')))
+    expect([treeRows(kept, 10), treeRows(kept, 10), treeRows(kept, 5), treeRows(kept, 40)]).toEqual([2, 2, 3, 1])
     // 40칸에 50칸 글은 두 줄, 한글 30자(60칸)도 두 줄, 줄바꿈은 따로, 자르는 글은 한 줄
     expect(treeRows(text('x'.repeat(50)), 40)).toBe(2)
     expect(treeRows(text('가'.repeat(30)), 40)).toBe(2)
