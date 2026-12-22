@@ -1170,9 +1170,25 @@ async function isPreviewed($: EngineInterface, path: string) {
   return real === shown.path
 }
 
+// 글자 하나짜리 버튼의 이름: 누르는 자리는 글자 칸만큼이라 한 칸이면 겨누기 어렵다. 엔진의 패널 닫기 X 처럼 양옆을 한 칸씩 더 둔다.
+const iconLabel = (glyph: string) => ` ${glyph} `
+
 // 행 끝의 ◫ 칩: 쉴 때는 흐리고 마우스 아래에서 진해진다.
 function previewChip(els: Els, $: EngineInterface, key: string, path: string, label = T.previewChip) {
   return <els.Button key={`preview-${key}`} plain dimColor label={label} onPress={() => void openPreview($, path).catch(() => undefined)} />
+}
+
+// 턴 끝 카드의 ◫: 옆의 ± 칩처럼 바탕을 깔아 쉴 때도 세 칸짜리 버튼으로 보이게 한다. 바탕색을 모르는 터미널이면 글자만.
+function previewIcon(els: Els, $: EngineInterface, key: string, path: string, background: string | undefined) {
+  if (background === undefined) return previewChip(els, $, key, path, iconLabel('◫'))
+  return rowButton(
+    els,
+    { key: `preview-${key}`, onPress: () => void openPreview($, path).catch(() => undefined) },
+    '',
+    <els.Text color={COLORS.text} backgroundColor={background as never}>
+      {iconLabel('◫')}
+    </els.Text>,
+  )
 }
 
 async function openDiffAt($: EngineInterface, path: string, line?: number) {
@@ -3015,7 +3031,7 @@ function commentNoteRow($: EngineInterface, els: Els, key: string, comment: Line
           {`  ${comment.body.replaceAll('\n', ' ↵ ')}`}
         </Text>
       </Box>
-      <Button key={`comment-del-${comment.id}`} plain dimColor label="✕" onPress={() => void update($, lineComments, list => list.filter(item => item.id !== comment.id))} />
+      <Button key={`comment-del-${comment.id}`} plain dimColor label={iconLabel('✕')} onPress={() => void update($, lineComments, list => list.filter(item => item.id !== comment.id))} />
     </Box>
   )
 }
@@ -4653,8 +4669,9 @@ export const register: Register = (on, options) => {
     const els = $.ui.resolve(e)
     // 파일 이름과 ± 칩은 누르면 diff 패널의 그 파일로. 그 사이 빈칸으로 칩을 오른쪽 끝에 맞춘다(테두리·여백 4칸).
     // 빈칸은 버튼 밖에 둔다: 줄 전체가 버튼이면 대화를 고르거나 누르다 빈 곳을 건드려도 변경 사항 탭이 앞으로 온다.
-    // 마크다운 문서 줄은 끝에 ◫(미리보기)를 더 둔다. 그 두 칸은 모든 줄이 비워 둬서 칩 열이 맞는다.
-    const docSlot = card.files.some(file => isMarkdown(file.path)) ? 2 : 0
+    // 마크다운 문서 줄은 끝에 ◫(미리보기)를 더 둔다. 그 네 칸(틈 하나, 버튼 셋)은 모든 줄이 비워 둬서 칩 열이 맞는다.
+    const face = await read($, surface)
+    const docSlot = card.files.some(file => isMarkdown(file.path)) ? 4 : 0
     const fileRow = (file: TurnEdit) => {
       const chips = ` +${file.added}  −${file.removed} `
       const room = Math.max(8, width - 4 - cellWidth(chips) - docSlot)
@@ -4671,7 +4688,7 @@ export const register: Register = (on, options) => {
       return (
         <Box columnGap={1}>
           {row}
-          {isMarkdown(file.path) ? previewChip(els, $, `card-${card.durationMs}-${file.path}`, file.path, '◫') : <Text> </Text>}
+          {isMarkdown(file.path) ? previewIcon(els, $, `card-${card.durationMs}-${file.path}`, file.path, face?.bubble) : <Text>{iconLabel(' ')}</Text>}
         </Box>
       )
     }
@@ -5494,7 +5511,7 @@ export const register: Register = (on, options) => {
           </Box>
         )}
         <Box flexShrink={0}>
-          <Button key="filter-close" plain dimColor label="✕" onPress={() => void toggleFilter($)} />
+          <Button key="filter-close" plain dimColor label={iconLabel('✕')} onPress={() => void toggleFilter($)} />
         </Box>
       </Box>
     )
@@ -6294,7 +6311,7 @@ export function activityBand(els: Elements['terminal'], input: BandInput) {
     const at = since[item.id]
     return at === undefined || turnStartedAt === null ? text : `${text} ${formatElapsed(now - at)}`
   }
-  const room = width - cellWidth(count) - 2 - (isDone ? 3 : 0)
+  const room = width - cellWidth(count) - 2 - (isDone ? 5 : 0)
   const sayParts = say ? sayStrip(say.text, say.count - 1, room) : []
   const parts = say ? (isDone ? sayParts.map(finishPart) : sayParts) : hasTasks ? stepStrip(list, room, label) : []
   const strip = hasPlan
@@ -6322,7 +6339,7 @@ export function activityBand(els: Elements['terminal'], input: BandInput) {
             <Text wrap="truncate-end">{strip as never}</Text>
           </Box>
           <Text color={COLORS.muted}>{count}</Text>
-          {input.onClose && <els.Button key="band-close" plain dimColor label="✕" onPress={input.onClose} />}
+          {input.onClose && <els.Button key="band-close" plain dimColor label={iconLabel('✕')} onPress={input.onClose} />}
         </Box>
       )}
       {hasNow &&

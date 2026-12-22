@@ -406,6 +406,7 @@ describe('Slack 패널', () => {
     expect(notified).toHaveLength(2)
 
     // 닫기: 한 번 누르면 확인 문구, 다시 눌러야 닫힌다
+    expect(((await pane.find({ type: 'Button', key: 'slack-close-C02' })) as { props?: { label?: string } } | undefined)?.props?.label).toBe(' ✕ ')
     await pane.press({ key: 'slack-close-C02' })
     drawn = JSON.stringify(await pane.drawn())
     expect(drawn).toContain('닫을까요?')
