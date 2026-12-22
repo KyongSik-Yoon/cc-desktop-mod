@@ -56,6 +56,21 @@ export type AsanaProjects = { status: 'loading' | 'ok' | 'failed'; projects: Asa
 // 댓글 고치기(PAT 가 있을 때만): notoken 은 토큰을 넣으라는 안내, loading 은 REST 로 원문을 읽는 중, saving 은 PUT 중.
 // story 는 원문 html_text 와 거기서 만든 고칠 글(저장할 때 둘을 견줘 바뀐 글자만 끼운다).
 export type AsanaEdit = { comment: string; status: 'notoken' | 'loading' | 'ready' | 'saving'; story: { text: string; html: string } | null }
+// 태스크 고치기(제목·설명): loading 은 설명 원문을 읽는 중. html 은 그 원문(저장할 때 바뀐 글자만 끼우고, 그사이 바뀌었는지 견준다).
+export type AsanaTaskEdit = { task: string; what: 'name' | 'notes'; status: 'loading' | 'ready' | 'saving'; html: string | null }
+// 새 태스크 칸. parent 가 있으면 그 하위 태스크, project 도 parent 도 없으면 내 태스크(담당자가 꼭 있어야 한다).
+// section 이 null 이면 Asana 가 정하는 자리. picking 은 펼친 고르기 하나, sections 는 고른 프로젝트의 섹션(펼칠 때 읽는다).
+export type AsanaPick = { gid: string; name: string }
+export type AsanaForm = {
+  parent: AsanaPick | null
+  project: AsanaPick | null
+  section: AsanaPick | null
+  assignee: AsanaPick | null
+  dueOn: string | null
+  picking: 'project' | 'section' | 'assignee' | 'due' | null
+  sections: { project: string; status: 'loading' | 'ok' | 'failed'; items: AsanaPick[] } | null
+  isSaving: boolean
+}
 export type AsanaProjectView = { project: AsanaProject; status: 'loading' | 'ok' | 'failed'; tasks: AsanaTask[]; isPartial: boolean; error?: string }
 
 // /desk-fold 로 접어 둔 패널(desk-look 의 FoldedPane 과 같은 모양): 다시 열 때의 제목, 앞에 있던 것인지, 스크롤 위치.
@@ -72,6 +87,8 @@ declare module 'claude-code' {
       asanaProjects: AsanaProjects | null
       asanaProject: AsanaProjectView | null
       asanaEdit: AsanaEdit | null
+      asanaTaskEdit: AsanaTaskEdit | null
+      asanaForm: AsanaForm | null
       // 펼친 묶음·담당자 확인처럼 켜고 끄는 것.
       open: Record<string, boolean>
       // desk-look 이 읽는 값: 이 세션에 떠 있음, /desk-fold 로 접어 둔 패널.
