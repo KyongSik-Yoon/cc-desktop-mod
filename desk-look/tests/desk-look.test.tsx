@@ -3642,7 +3642,7 @@ test('메인 턴 중 서브에이전트 턴이 시작해도 턴 끝 카드의 �
   await row.unmount()
 })
 
-test('턴 끝 카드의 ◫ 는 세 칸짜리 버튼이고, 터미널 바탕을 알면 회색 바탕을 깐다', KO, async ($, on) => {
+test('턴 끝 카드의 ◫ 는 이름 바로 오른쪽의 세 칸짜리 버튼이고, 터미널 바탕을 알면 회색 바탕을 깐다', KO, async ($, on) => {
   let toml: string | null = null
   on('process.run', gitStub as never)
   on('env.get', ($, e) => ({ value: ({ HOME: '/home/t', COLORTERM: 'truecolor', TERM: 'xterm-256color' } as Record<string, string>)[String((e as { name?: string }).name)] as never }))
@@ -3670,6 +3670,12 @@ test('턴 끝 카드의 ◫ 는 세 칸짜리 버튼이고, 터미널 바탕을 
     const row = await $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'TurnDuration', viewport: VIEWPORT, props: { word: 'Baked', durationMs } })
     const button = JSON.stringify(await row.find({ type: 'Button', key: `preview-card-${durationMs}-/repo/a.md` }))
     expect(await row.find({ type: 'Button', key: `preview-card-${durationMs}-/repo/b.ts` })).toBeUndefined()
+    // 이름 → ◫ → ± 칩 순서
+    const drawn = JSON.stringify(await row.drawn())
+    const [name, icon, chips] = [`"diffat-${durationMs}-/repo/a.md"`, `"preview-card-${durationMs}-/repo/a.md"`, `"diffat-chips-${durationMs}-/repo/a.md"`].map(key => drawn.indexOf(key))
+    expect(name).toBeGreaterThan(-1)
+    expect(icon).toBeGreaterThan(name!)
+    expect(chips).toBeGreaterThan(icon!)
     await row.unmount()
     return button
   }
