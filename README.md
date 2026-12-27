@@ -74,7 +74,7 @@ Pane commands run at once, even while Claude is working: no queueing, no stoppin
 
 - `/desk-diff [file|branch|commits]`: diffs, with line comments
 - `/desk-activity`: what ran this turn, as time bars and a flow of Claude's notes and calls
-- `/desk-tasks`: background agents, shells and monitors
+- `/desk-tasks`: background agents, shells, monitors, workflows and scheduled wake-ups
 - `/desk-pr`: the branch's pull request (GitHub, `gh`) or merge request (GitLab, `glab`), with a merge button
 - `/desk-preview [file]`: Markdown preview
 - `/desk-context`: context breakdown, cache, cost and usage limits

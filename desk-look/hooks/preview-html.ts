@@ -1,7 +1,7 @@
 import { ALERT, ALERTS, type Block, type Inline, parseBlocks, parseInline, plainText, splitFrontMatter } from './markdown'
 
-// 미리보기 문서를 브라우저 창 하나로 펼칠 HTML. 패널은 엔진이 터미널의 45%까지만 넓혀 주어서
-// 창 전체로 보려면 바깥 창이 필요하다. 패널과 같은 파서를 써서 같은 문서 구조로 그린다.
+// 미리보기 문서를 브라우저 창 하나로 펼칠 HTML: 그림과 mermaid 를 진짜 그림으로 보거나 터미널 밖에 띄워 둘 때.
+// 패널과 같은 파서를 써서 같은 문서 구조로 그린다.
 // mermaid 만 CDN 스크립트로 그리고, 오프라인이면 코드 그대로 남는다.
 
 const escape = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')

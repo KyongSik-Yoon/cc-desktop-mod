@@ -1,16 +1,16 @@
 import { atom, memberOf, read, update } from 'claude-code'
 import type { Chunk, Elements, EngineInterface, ModelUsage, Register, RenderSurface, TextHoverProps, Timer, ToolGroupCall, TurnStepResult, UiPressArgument, UiScrollArgs } from 'claude-code'
 
-import type { ActivityKind, ActivityLog, ActivityState, TurnStats, AgentDetail, AgentRecord, AskQuestion, CommentDraft, LineComment, DiffFilter, DiffScope, DiffView, FileDiff, OpenedGaps, ImageInfo, PrCheck, PrInfo, PrState, PrThread, RepoInfo, RunCall, RunRow, Runs, AskState, CommitInfo, FoldedPane, Graphics, SessionEdit, SessionEntry, LiveSession, PreviewFile, Surface, TaskItem, TurnCard, TurnEdit, UsageBreakdown, UsageInfo, ContextCompaction, ContextPoint } from '../types'
+import type { ActivityKind, ActivityLog, ActivityState, TurnStats, AgentDetail, AgentRecord, AskQuestion, CommentDraft, LineComment, DiffFilter, DiffScope, DiffView, FileDiff, OpenedGaps, ImageInfo, PrCheck, PrInfo, PrState, PrThread, RepoInfo, RunCall, RunRow, Runs, AskState, CommitInfo, FoldedPane, Graphics, SessionEdit, SessionEntry, LiveSession, PreviewFile, SavedCard, ScheduledTask, OtherRepo, RepoTab, Surface, TaskItem, TurnCard, TurnEdit, UsageBreakdown, UsageInfo, ContextCompaction, ContextPoint } from '../types'
 import { CORNER_SIZE, IMAGE_TOKEN, TMUX_GRAPHICS_FORMAT, bytesOf, cornerPixels, engineThumbnailsOf, graphicsOf, herdrGraphicsOn, imageNumber, pngSize, thumbnailSize, type Corner } from './images'
-import { cellWidth, codeSource, parseBlocks, renderMarkdown, noteLines, NOTE_GUTTER, type MarkdownNotes, type MarkdownView } from './markdown'
+import { cellWidth, codeNames, codeSource, fileUrl, parseBlocks, renderMarkdown, noteLines, NOTE_GUTTER, type MarkdownNotes, type MarkdownView } from './markdown'
 import { blockHeight, blocksCutAt, diffBlock, diffBlocks, diffPalette, diffRows, gutterWidth, isTruecolor, openGaps, parseHunks, patchBlocks, untab, windowPlan, wrapRoom, wrappedHeights } from './diffview'
 import type { DiffBlock, DiffLine, DiffPalette, DiffRow, Gap } from './diffview'
 import { commentContext, draftKey, isStale, lineRef, linesIn, pressBlock, pressLine, rangeLabel, rangeOf, rowOf, readSent, sentComments, type SentComment } from './comments'
 import type { LinePress } from './comments'
-import { agentOf, appendedParts, clipInput, computeRuns, isAgentTool, isPlanTool, patchCall, placeCall, planOf, rowsOf, runsFrom, settledPatch, withPredicted } from './runs'
+import { agentOf, appendedParts, clipInput, computeRuns, fetchInput, isAgentTool, isFetchAgent, isPlanTool, shownCall, patchCall, placeCall, planOf, rowsOf, runsFrom, settledPatch, withPredicted } from './runs'
 import type { CallPatch, PredictedCall, RunCursor } from './runs'
-import { activityOf, agentDetailOf, applyNotices, backgroundTaskOf, dismissAgents, exitStatusOf, isLive, mergeAgents, modelLabel, orderAgents, outputFileOf, parseNotices, stepTokens, tailOf } from './agents'
+import { activityOf, isProcess, scheduleLabel, syncBackground, agentDetailOf, applyNotices, backgroundTaskOf, dismissAgents, exitStatusOf, isLive, mergeAgents, modelLabel, orderAgents, outputFileOf, parseNotices, stepTokens, tailOf } from './agents'
 import { ago, clip, filterSessions, groupSessions, herdrPaneOf, isGroupFolded, liveSessionsOf, numbered, sessionOf } from './sessions'
 import { CARD_WAIT_TOOLS, PHONE_SEND_MS, PHONE_SENDS_READ, WAIT_REFUSED, answerOf, askNotice, isBridgedRecord, isPhoneSend, numberProblem, parseAskReply, parseQuestions, sessionPid, waitTool, waitedReply, waitingPath, waitingRecord, type PromptOrigin } from './ask'
 import type { AskReply } from './ask'
@@ -22,7 +22,7 @@ import type { ProcSample } from './activity'
 import { OMARCHY_COLORS, engineThemeMode, gray256, parseSurface, trustSurface } from './theme'
 import { CHART_CELLS, DOT_MS, MONITOR_DEPTH, MONITOR_POINTS, MONITOR_TICK, advanceSeries, areaRow, brailleLine, bucketMax, cpuTop, formatBytes, formatCpu, memTop, orderSessions, procStatOf, sessionFileOf } from './monitor'
 import type { MonitorSeries, MonitorSession, TreeSample } from './monitor'
-import { limitName, contextChipMode, meterLevel, resetIn, ring, showsChip, toBreakdown, toUsage, barRuns, cacheShares, chartColumns, chartRows, chartTop, columnOf, compactionPoints, hhmm, sparkline, splitOf, sumSplits, turnCosts } from './usage'
+import { limitName, contextChipMode, meterLevel, resetIn, ring, showsChip, toBreakdown, toUsage, barRuns, cacheLine, cacheShares, chartColumns, chartRows, chartTop, columnOf, compactionPoints, hhmm, sparkline, splitOf, sumSplits, turnCosts } from './usage'
 import type { BarPart, BarRun, ContextChipMode } from './usage'
 import { PR_FIELDS, THREADS_QUERY, checkPrompt, checkSummary, isLocalFailure, jobState, mergeAction, mergeLevel, mergeName, prChipParts, prNumber, prRef, prRepo, reviewName, shortStat, threadPrompt, toDiscussions, toJobs, toMr, toPr, toThreads, upstreamBranch } from './pr'
 import type { MergeAction, MergeResult, Ran } from './pr'
@@ -70,7 +70,13 @@ const ASK_TEXT_ROWS = 4
 const open = atom({ plugin: 'desk-look', key: 'open' } as const, {} as Record<string, boolean>)
 const diff = atom({ plugin: 'desk-look', key: 'diff' } as const, [] as FileDiff[])
 const repo = atom({ plugin: 'desk-look', key: 'repo' } as const, null as RepoInfo | null)
+// /desk-diff 의 저장소 탭, 고른 저장소 폴더(null 은 이 세션의 것), 고른 다른 저장소의 변경.
+const repoTabs = atom({ plugin: 'desk-look', key: 'repoTabs' } as const, [] as RepoTab[])
+const repoPick = atom({ plugin: 'desk-look', key: 'repoPick' } as const, null as string | null)
+const otherRepo = atom({ plugin: 'desk-look', key: 'otherRepo' } as const, null as OtherRepo | null)
 const surface = atom({ plugin: 'desk-look', key: 'surface' } as const, null as Surface | null)
+// 답변·도구 행의 파일 경로를 누르면 엔진의 파일 보기가 열리는 작업 폴더(git 저장소이고 VS Code 밖일 때만, 엔진 2.1.335 조건). 아니면 null.
+const linkRoot = atom({ plugin: 'desk-look', key: 'linkRoot' } as const, null as string | null)
 // 도구 묶음은 호출 id 마다 그 행이 읽는 몫으로 나눠 둔다(rowsOf). 행은 자기 몫만 읽어, 바뀐 묶음의 행만 다시 그려진다.
 // 대화 전체를 한 값(runs)에 두었을 때는 쓸 때마다 화면의 모든 도구 행이 그 값을 통째로 다시 읽었다
 // (호출 330개 세션에서 쓰기 한 번에 행 22개 × 명령어 1,500만 개).
@@ -88,6 +94,14 @@ const engineThumbnails = atom({ plugin: 'desk-look', key: 'engineThumbnails' } a
 const herdrRemote = atom({ plugin: 'desk-look', key: 'herdrRemote' } as const, false)
 const pendingEdits = atom({ plugin: 'desk-look', key: 'pendingEdits' } as const, [] as TurnEdit[])
 const turnCards = atom({ plugin: 'desk-look', key: 'turnCards' } as const, [] as TurnCard[])
+// 이어 연 세션에 되돌릴 턴 끝 카드(2.1.333 lasts). turnCards 를 통째로 남기면 턴마다 모든 카드와 답변이 대화 기록에 다시 쓰이므로,
+// 칸(TURN_CARDS 개를 돌려 쓴다)마다 한 장씩, 답변 글 대신 지문만 남긴다. 엔진은 바뀐 칸만 턴마다 한 번 적는다(실측 600자쯤).
+const savedCards = atom({ plugin: 'desk-look', key: 'savedCards' } as const, null as SavedCard | null)
+let cardSeq = 0
+// 방금 끝난 턴의 끝 줄 id. 엔진은 그 줄을 turn.complete 보다 먼저 기록에 붙인다(2.1.358 실측).
+let endedRow: string | null = null
+// 되돌리는 중인 카드. 대화 기록을 읽는 refreshRuns 가 답변 글을 찾아 채운다.
+let restoring: SavedCard[] = []
 // 미리보기 패널에 열린 문서, 그리고 이번 턴에 Write 로 쓴 문서(마지막 것이 턴 끝에 열린다).
 const previewFile = atom({ plugin: 'desk-look', key: 'preview' } as const, null as PreviewFile | null)
 // 미리보기 패널의 원문 줄 보기(c, 줄 댓글을 단다). 다른 문서를 열면 그려진 보기로 돌아간다.
@@ -148,6 +162,10 @@ const commentDraft = atom({ plugin: 'desk-look', key: 'commentDraft' } as const,
 // 프롬프트에 실려 갔지만 그 프롬프트가 아직 대화에 붙지 않은 댓글.
 const sentWaiting: SentComment[] = []
 const lineComments = atom({ plugin: 'desk-look', key: 'lineComments' } as const, [] as LineComment[])
+// 아직 보내지 않은 댓글도 대화와 함께 남긴다(2.1.333 lasts). 10만 자를 넘으면 엔진이 거절하니 그때는 이 창에만 둔다.
+function updateComments($: EngineInterface, change: (list: LineComment[]) => LineComment[]) {
+  return update($, lineComments, change, { lasts: 'transcript' }).catch(() => update($, lineComments, change))
+}
 let draftText = ''
 // 입력칸 키 차례: 지우기를 누르면 늘려 빈 칸을 새로 그린다.
 let draftRound = 0
@@ -179,6 +197,7 @@ let diffTop = 0
 let diffCursor: string | null = null
 
 const agents = atom({ plugin: 'desk-look', key: 'agents' } as const, {} as Record<string, AgentRecord>)
+const scheduled = atom({ plugin: 'desk-look', key: 'scheduled' } as const, [] as ScheduledTask[])
 const agentView = atom({ plugin: 'desk-look', key: 'agentView' } as const, null as string | null)
 const agentDetail = atom({ plugin: 'desk-look', key: 'agentDetail' } as const, null as AgentDetail | null)
 const agentClock = atom({ plugin: 'desk-look', key: 'agentClock' } as const, 0)
@@ -279,6 +298,8 @@ const CARD_ROWS = 3
 // 턴 기록은 최근 60턴, 복사할 답변은 턴마다 5만 자까지만 둔다.
 const TURN_CARDS = 60
 const MAX_COPY = 50_000
+// 카드 한 장에 남기는 파일 수. 엔진은 플러그인마다 40만 자까지만 대화와 함께 둔다.
+const SAVED_FILES = 40
 
 // 같은 파일을 여러 번 고치면 한 줄로 합친다.
 export function mergeEdit(list: TurnEdit[], edit: TurnEdit): TurnEdit[] {
@@ -355,10 +376,29 @@ export function outsideEdits(edits: ReadonlyArray<SessionEdit>, info: RepoInfo |
   return root ? edits.filter(edit => !edit.path.startsWith(`${root}/`) || ignored.has(edit.path)) : []
 }
 
-// 소요 시간 줄과 턴 기록을 durationMs 로 짝짓는다. 둘이 같은 값을 재지만 반올림 차이를 1초까지 봐준다.
-export function cardFor(cards: ReadonlyArray<TurnCard>, durationMs: number): TurnCard | undefined {
+// 답변의 지문: 길이와 앞뒤 글자의 해시. 긴 답변 전체를 해시하지 않는다.
+export const answerMark = (text: string) => `${text.length}:${textKey(text.slice(0, 200) + text.slice(-200))}`
+
+// 저장해 둔 카드에 대화 기록의 답변 글을 되붙인다. 압축으로 사라진 답변이면 글 없이(파일 카드만) 둔다.
+export function restoredCards(saved: ReadonlyArray<SavedCard>, texts: ReadonlyArray<string>): TurnCard[] {
+  const wanted = new Set(saved.map(card => Number.parseInt(card.mark, 10)))
+  const byMark = new Map<string, string>()
+  for (const raw of texts) {
+    const text = raw.trim()
+    if (text !== '' && wanted.has(text.length)) byMark.set(answerMark(text), text)
+  }
+  return [...saved]
+    .sort((a, b) => a.seq - b.seq)
+    .map(({ row, durationMs, files, stats, mark }) => ({ ...(row ? { row } : {}), durationMs, files, text: (byMark.get(mark) ?? '').slice(0, MAX_COPY), ...(stats ? { stats } : {}) }))
+}
+
+// 턴 끝 줄과 턴 기록을 그 줄의 id 로 짝짓는다. id 를 못 들은 카드(옛 기록)만 durationMs 로, 반올림 차이를 1초까지 봐준다.
+export function cardFor(cards: ReadonlyArray<TurnCard>, durationMs: number, row?: string): TurnCard | undefined {
+  const own = row === undefined ? undefined : cards.findLast(card => card.row === row)
+  if (own) return own
   let best: TurnCard | undefined
   for (const card of cards) {
+    if (row !== undefined && card.row !== undefined) continue
     const gap = Math.abs(card.durationMs - durationMs)
     if (gap <= 1000 && (best === undefined || gap < Math.abs(best.durationMs - durationMs))) best = card
   }
@@ -938,7 +978,7 @@ function sessionFlow(els: Els, live: UsageInfo | null, detail: UsageBreakdown | 
         {markerLine && <Text color={COLORS.warning}>{' '.repeat(CHART_GUTTER) + markerLine}</Text>}
         {timeLine && <Text color={COLORS.muted}>{' '.repeat(CHART_GUTTER) + timeLine}</Text>}
       </Box>
-      {(lastShare || live?.costUsd != null) && (
+      {(lastShare || live?.cache || live?.costUsd != null) && (
         <Box flexDirection="column">
           {lastShare && (
             <Box columnGap={1}>
@@ -964,6 +1004,12 @@ function sessionFlow(els: Els, live: UsageInfo | null, detail: UsageBreakdown | 
             </Box>
           )}
           {lastShare && turnShare && <Text color={COLORS.muted}>{' '.repeat(labelWidth + 12) + T.cacheTurns(turnShare.read, turns.length)}</Text>}
+          {live?.cache && (
+            <Box columnGap={1}>
+              <Text color={COLORS.muted}>{lastShare ? ' '.repeat(labelWidth) : padCells(T.cacheTitle, labelWidth)}</Text>
+              <Text color={live.cache.expiresAt === null ? COLORS.muted : COLORS.text}>{cacheLine(live.cache, formatTokens)}</Text>
+            </Box>
+          )}
           {live?.costUsd != null && (
             <Box columnGap={1}>
               <Text color={COLORS.muted}>{padCells(T.costTitle, labelWidth)}</Text>
@@ -1051,50 +1097,115 @@ function prChip(els: Els, $: EngineInterface, state: PrState | null) {
 // 적지도 않는다(12번 부르는 턴에서, 400KB diff 를 나누고 적고 다시 그리는 일이 desk-look 몫의 3/4 이었다).
 let diffRead: { raw: unknown[]; written: Promise<boolean> } | null = null
 // 새로 만든 파일마다 마지막으로 읽은 diff 와 그때의 크기·고친 시각(모르면 null).
-let freshRead = new Map<string, { stamp: string | null; stdout: string }>()
+// 저장소 폴더마다 따로 둔다('' 는 이 세션의 저장소).
+const freshReads = new Map<string, Map<string, { stamp: string | null; stdout: string }>>()
+
+// 엔진은 폭 110칸부터 옆에 파일을 연다. 패널이 열리면 대화 폭이 줄어드니 한 번이라도 넓었으면 넓은 터미널로 본다.
+const LINK_COLUMNS = 110
+let isWide = false
+const canLink = (viewport?: { columns: number; isFullscreen?: boolean }) => {
+  if (viewport?.isFullscreen === true && viewport.columns >= LINK_COLUMNS) isWide = true
+  return isWide && viewport?.isFullscreen === true
+}
+// linkRoot 와 같은 값. 펼친 도구 행은 비동기 읽기 없이 그린다.
+let linkBase: string | null = null
+// 백틱 안의 / 없는 이름이 작업 폴더에 있는 파일인지. 이름마다 한 번만 보고, 없던 것은 턴이 끝나면 다시 본다(그 턴에 만들었을 수 있다).
+const namedFiles = new Map<string, boolean>()
+const NAMED_FILES = 500
+const NAMES_PER_TEXT = 40
+
+async function linkable($: EngineInterface, root: string, text: string) {
+  const unknown = codeNames(text).slice(0, NAMES_PER_TEXT).filter(name => !namedFiles.has(`${root}/${name}`))
+  if (unknown.length === 0) return
+  if (namedFiles.size > NAMED_FILES) namedFiles.clear()
+  await Promise.all(unknown.map(async name => namedFiles.set(`${root}/${name}`, await $.fs.stat(`${root}/${name}`).then(stat => stat.kind === 'file', () => false))))
+}
+
+const hrefIn = (root: string) => (path: string, line?: string) => (path.includes('/') || namedFiles.get(`${root}/${path}`) === true ? fileUrl(root, path, line) : null)
+
+// 답변마다 마지막으로 만든 그림. 대화를 굴리면 엔진이 화면에 드나드는 답변의 훅을 몇 번씩 다시 부르는데(160칸에 답변마다 10번쯤),
+// 플러그인 코드는 JIT 없이 돌아(2.1.339) 40줄 답변 하나에 2ms 쯤 든다. 글 길이 합계로 자르고, 다시 쓴 것은 맨 뒤로 옮긴다.
+// 스트리밍 중의 글은 조각마다 달라 다시 쓸 일이 없으니 턴이 도는 동안은 두지 않는다.
+const replies = new Map<string, { key: string; tree: JSX.Element }>()
+const REPLY_CHARS = 200_000
+let replyChars = 0
+
+function keptReply(text: string, key: string, isAborted: () => boolean, draw: () => JSX.Element): JSX.Element {
+  const kept = replies.get(text)
+  if (kept) {
+    replies.delete(text)
+    replyChars -= text.length
+  }
+  const tree = kept?.key === key ? kept.tree : draw()
+  // 버려진 그리기의 $ 는 호출이 취소되므로 그 $ 를 쥔 copy 버튼이 든 그림은 남기지 않는다(jumps.tsx keptTree 와 같다).
+  if (isAborted() || (inTurn && !kept)) return tree
+  replies.set(text, { key, tree })
+  replyChars += text.length
+  for (const old of replies.keys()) {
+    if (replyChars <= REPLY_CHARS || replies.size === 1) break
+    replies.delete(old)
+    replyChars -= old.length
+  }
+  return tree
+}
+
+async function refreshLinkRoot($: EngineInterface, isRepo: boolean) {
+  const [cwd, program] = await Promise.all([$.session.cwd(), $.env.get('TERM_PROGRAM')])
+  const next = isRepo && program !== 'vscode' ? cwd : null
+  linkBase = next
+  if ((await read($, linkRoot)) !== next) await update($, linkRoot, () => next)
+}
+
+// 한 저장소의 커밋 안 한 변경을 git 에 묻는다. dir 이 없으면 이 세션의 폴더. 저장소가 아니면 null.
+async function readChanges($: EngineInterface, dir?: string) {
+  // 셋을 한 번에 묻는다(줄마다 하나). 첫 커밋 전이면 HEAD 를 몰라 실패로 끝나지만 앞의 두 줄은 나온다.
+  const where = await $.process.run(['git', 'rev-parse', '--is-inside-work-tree', '--show-toplevel', '--abbrev-ref', 'HEAD'], { timeoutMs: 5000, cwd: dir })
+  const [inside, root = '', head = ''] = where.stdout.split('\n')
+  if (inside !== 'true') return null
+  const branch = where.exitCode === 0 ? head : null
+  const [tracked, untracked] = await Promise.all([
+    $.process.run(['git', 'diff', 'HEAD', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/'], { timeoutMs: 5000, cwd: dir }).then(ran => (ran.exitCode === 0 ? ran : $.process.run(['git', 'diff', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/'], { timeoutMs: 5000, cwd: dir }))),
+    $.process.run(['git', 'ls-files', '-z', '--others', '--exclude-standard'], { timeoutMs: 5000, cwd: dir }),
+  ])
+  // 새로 만든 파일은 `git diff HEAD` 에 안 잡힌다. 데스크톱처럼 보이도록 최대 20개까지 붙인다.
+  // 이름은 -z 로 받는다: 줄로 받으면 한글 이름이 "\355…" 로 감싸여 와서 그 파일을 못 찾는다.
+  const fresh = untracked.stdout.split('\0').filter(Boolean).slice(0, 20)
+  // 크기와 고친 시각이 그대로인 파일은 지난번 것을 쓴다: 파일마다 git 을 하나씩 띄우는 일이 여기서 가장 많았다.
+  const cwd = dir ?? (fresh.length > 0 ? await $.session.cwd() : '')
+  const freshDiffs = await Promise.all(
+    fresh.map(async path => {
+      const at = `${cwd}/${path}`
+      const stamp = await $.fs.stat(at).then(file => (file.isLink ? null : `${file.size}:${file.mtimeMs}`), () => null)
+      const known = freshReads.get(dir ?? '')?.get(at)
+      if (stamp !== null && known?.stamp === stamp) return { at, ...known }
+      const ran = await $.process.run(['git', 'diff', '--no-index', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '--', '/dev/null', path], { timeoutMs: 5000, cwd: dir })
+      return { at, stamp, stdout: ran.stdout }
+    }),
+  )
+  freshReads.set(dir ?? '', new Map(freshDiffs.map(({ at, stamp, stdout }) => [at, { stamp, stdout }])))
+  return { root, branch, tracked: tracked.stdout, fresh: freshDiffs.map(ran => ran.stdout) }
+}
+
+const changedFiles = (read: { tracked: string; fresh: string[] }) => fitDiffs([[...parseDiff(read.tracked), ...read.fresh.flatMap(text => parseDiff(text, true))]])[0] ?? []
 
 async function refreshDiff($: EngineInterface) {
-  // 셋을 한 번에 묻는다(줄마다 하나). 첫 커밋 전이면 HEAD 를 몰라 실패로 끝나지만 앞의 두 줄은 나온다.
-  const where = await $.process.run(['git', 'rev-parse', '--is-inside-work-tree', '--show-toplevel', '--abbrev-ref', 'HEAD'], { timeoutMs: 5000 })
-  const [inside, root = '', head = ''] = where.stdout.split('\n')
-  if (inside !== 'true') {
+  const changes = await readChanges($)
+  void refreshLinkRoot($, changes !== null).catch(() => undefined)
+  if (changes === null) {
     diffRead = null
     const cwd = await $.session.cwd()
     await update($, repo, () => ({ name: cwd.split('/').pop() ?? cwd, branch: null, isRepo: false }))
     await update($, diff, () => [])
     return
   }
-  const branch = where.exitCode === 0 ? head : null
-  const [tracked, untracked] = await Promise.all([
-    $.process.run(['git', 'diff', 'HEAD', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/'], { timeoutMs: 5000 }).then(ran => (ran.exitCode === 0 ? ran : $.process.run(['git', 'diff', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/'], { timeoutMs: 5000 }))),
-    $.process.run(['git', 'ls-files', '-z', '--others', '--exclude-standard'], { timeoutMs: 5000 }),
-  ])
-  // 새로 만든 파일은 `git diff HEAD` 에 안 잡힌다. 데스크톱처럼 보이도록 최대 20개까지 붙인다.
-  // 이름은 -z 로 받는다: 줄로 받으면 한글 이름이 "\355…" 로 감싸여 와서 그 파일을 못 찾는다.
-  const fresh = untracked.stdout.split('\0').filter(Boolean).slice(0, 20)
-  // 크기와 고친 시각이 그대로인 파일은 지난번 것을 쓴다: 파일마다 git 을 하나씩 띄우는 일이 여기서 가장 많았다.
-  const cwd = fresh.length > 0 ? await $.session.cwd() : ''
-  const freshDiffs = await Promise.all(
-    fresh.map(async path => {
-      const at = `${cwd}/${path}`
-      const stamp = await $.fs.stat(at).then(file => (file.isLink ? null : `${file.size}:${file.mtimeMs}`), () => null)
-      const known = freshRead.get(at)
-      if (stamp !== null && known?.stamp === stamp) return { at, ...known }
-      const ran = await $.process.run(['git', 'diff', '--no-index', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '--', '/dev/null', path], { timeoutMs: 5000 })
-      return { at, stamp, stdout: ran.stdout }
-    }),
-  )
-  freshRead = new Map(freshDiffs.map(({ at, stamp, stdout }) => [at, { stamp, stdout }]))
+  const { root, branch } = changes
   // 이 세션이 고친 저장소 안 파일 중 git 이 무시하는 것은 git diff·ls-files 어디에도 안 잡힌다. 세션 기록으로 보이게 골라 둔다.
   const inRepo = root ? (await read($, sessionEdits)).map(edit => edit.path).filter(path => path.startsWith(`${root}/`)) : []
   const ignored = inRepo.length ? (await $.process.run(['git', 'check-ignore', '-z', '--stdin'], { timeoutMs: 5000, stdin: `${inRepo.join('\0')}\0` })).stdout.split('\0').filter(Boolean) : []
-  const raw = [root, branch, tracked.stdout, freshDiffs.map(ran => ran.stdout), ignored]
+  const raw = [root, branch, changes.tracked, changes.fresh, ignored]
   // 같은 것을 적는 중이면 기다린다: 부른 쪽이 곧 읽는다. 그 쓰기가 실패했으면(버려진 훅) 여기서 다시 적는다.
   if (diffRead && sameValue(diffRead.raw, raw) && (await diffRead.written)) return
-  const files = [
-    ...parseDiff(tracked.stdout),
-    ...freshDiffs.flatMap(ran => parseDiff(ran.stdout, true)),
-  ]
+  const files = changedFiles(changes)
   const writing = (async () => {
     await update($, repo, () => ({
       name: root.split('/').pop() ?? '',
@@ -1103,10 +1214,93 @@ async function refreshDiff($: EngineInterface) {
       root: root || undefined,
       ignored,
     }))
-    await update($, diff, () => fitDiffs([files])[0] ?? [])
+    await update($, diff, () => files)
   })()
   diffRead = { raw, written: writing.then(() => true, () => false) }
   await writing
+}
+
+// 고른 다른 저장소의 변경. 같은 것을 읽었으면 다시 적지 않는다(적으면 패널이 다시 그려진다).
+let otherRead: unknown[] | null = null
+
+async function refreshOther($: EngineInterface) {
+  const dir = await read($, repoPick)
+  if (dir === null) return
+  const changes = await readChanges($, dir)
+  if ((await read($, repoPick)) !== dir) return
+  const raw = [dir, changes]
+  if (otherRead && sameValue(otherRead, raw) && (await read($, otherRepo)) !== null) return
+  const name = dir.split('/').pop() ?? dir
+  const next: OtherRepo = changes === null ? { info: { name, branch: null, isRepo: false }, files: [] } : { info: { name, branch: changes.branch, isRepo: true, root: changes.root || dir }, files: changedFiles(changes) }
+  await update($, otherRepo, () => next)
+  otherRead = raw
+}
+
+// 도구가 파일을 고친 뒤: 다른 저장소는 그 탭이 열린 패널에 보일 때만 읽는다.
+async function refreshOtherIfShown($: EngineInterface) {
+  if ((await read($, repoPick)) === null) return
+  if ((await $.ui.panes()).some(pane => pane.id === PANE)) await refreshOther($)
+}
+
+// 패널이 보는 저장소: git 을 돌릴 폴더(이 세션의 것이면 undefined)와 그 변경.
+async function pickedDir($: EngineInterface): Promise<string | undefined> {
+  return (await read($, repoPick)) ?? undefined
+}
+async function pickedFiles($: EngineInterface): Promise<FileDiff[]> {
+  return (await read($, repoPick)) === null ? await read($, diff) : ((await read($, otherRepo))?.files ?? [])
+}
+async function refreshPicked($: EngineInterface) {
+  await ((await read($, repoPick)) === null ? refreshDiff($) : refreshOther($))
+}
+
+// 저장소 탭을 찾는다: 패널을 열거나 ↻ 를 누를 때만. 세션의 저장소는 이미 알고, 더한 폴더가 없으면 git 을 하나도 띄우지 않는다.
+// 세션 폴더가 저장소가 아니면 바로 아래 폴더들 중 저장소인 것을 넣는다(엔진 /diff, 2.1.352).
+const REPO_TABS = 12
+const SCAN_FOLDERS = 100
+
+async function refreshRepoTabs($: EngineInterface) {
+  const [info, cwd, rules] = await Promise.all([read($, repo), $.session.cwd(), $.state.get({ plugin: 'engine', key: 'rules' }).catch(() => null)])
+  const added = [...new Set((rules?.value?.directories ?? []).map(item => item.path))].filter(path => path !== cwd && path !== info?.root).slice(0, REPO_TABS)
+  const tops = await Promise.all(
+    added.map(path =>
+      $.process.run(['git', 'rev-parse', '--show-toplevel'], { timeoutMs: 5000, cwd: path }).then(
+        ran => (ran.exitCode === 0 ? ran.stdout.trim() : ''),
+        () => '',
+      ),
+    ),
+  )
+  const folders = info?.isRepo === false ? (await $.fs.list(cwd).catch(() => [])).filter(item => item.kind === 'dir' && !item.name.startsWith('.')).slice(0, SCAN_FOLDERS) : []
+  const inside = await Promise.all(folders.map(item => $.fs.exists(`${cwd}/${item.name}/.git`).then(isRepo => (isRepo ? `${cwd}/${item.name}` : ''), () => '')))
+  const dirs = [...new Set([...inside, ...tops])].filter(dir => dir !== '' && dir !== info?.root).slice(0, REPO_TABS)
+  const next: RepoTab[] = dirs.length === 0 ? [] : [{ dir: null, name: info?.name ?? cwd.split('/').pop() ?? cwd }, ...dirs.map(dir => ({ dir, name: dir.split('/').pop() ?? dir }))]
+  if (!sameJson(await read($, repoTabs), next)) await update($, repoTabs, () => next)
+  const picked = await read($, repoPick)
+  if (picked !== null && !dirs.includes(picked)) await pickRepo($, null)
+  // 저장소가 아닌 폴더에서 연 세션이면 첫 저장소부터 보인다(세션이 고친 저장소 밖 파일이 있으면 그것이 먼저다).
+  else if (picked === null && info?.isRepo === false && dirs[0] !== undefined && (await read($, sessionEdits)).every(edit => dirs.some(dir => edit.path.startsWith(`${dir}/`)))) await pickRepo($, dirs[0])
+}
+
+// 저장소를 바꾼다. 앞 저장소의 기준 브랜치·커밋·펼친 줄은 다른 저장소에서 뜻이 없어 비우고, 펴 둔 파일도 접는다.
+async function pickRepo($: EngineInterface, dir: string | null) {
+  await cancelComment($)
+  otherRead = null
+  for (const key of freshReads.keys()) if (key !== '') freshReads.delete(key)
+  await update($, repoPick, () => dir)
+  await update($, otherRepo, () => null)
+  await update($, diffGaps, () => ({}))
+  await update($, diffView, view => ({ ...view, base: null, baseRef: null, bases: null, files: [], commits: [], commitFiles: {} }))
+  await update($, open, state => Object.fromEntries(Object.entries(state).filter(([key]) => !key.startsWith('fold:'))))
+}
+
+// 도구가 준 절대 경로가 든 저장소로 탭을 맞춘다. 이름만 준 것(/desk-diff 이름)은 보던 저장소에서 찾는다.
+async function pickRepoOf($: EngineInterface, path: string) {
+  if (!path.startsWith('/')) return
+  const isIn = (dir: string | null | undefined) => typeof dir === 'string' && path.startsWith(`${dir}/`)
+  const picked = await read($, repoPick)
+  if (isIn((await read($, repo))?.root)) return picked === null ? undefined : pickRepo($, null)
+  await refreshRepoTabs($)
+  const target = (await read($, repoTabs)).find(tab => isIn(tab.dir))?.dir ?? null
+  if (target !== (await read($, repoPick))) await pickRepo($, target)
 }
 
 // diff 패널의 되돌리기: 처음 누르면 5초 동안 확인 상태, 그 안에 한 번 더 누르면 HEAD 로 되돌린다.
@@ -1121,13 +1315,13 @@ async function revertFile($: EngineInterface, path: string, isArmed: boolean) {
     return
   }
   await update($, open, state => ({ ...state, [key]: false }))
-  const top = await $.process.run(['git', 'rev-parse', '--show-toplevel'], { timeoutMs: 5000 })
+  const top = await $.process.run(['git', 'rev-parse', '--show-toplevel'], { timeoutMs: 5000, cwd: await pickedDir($) })
   const ran = await $.process.run(['git', 'restore', '--source=HEAD', '--staged', '--worktree', '--', path], {
     cwd: top.stdout.trim() || undefined,
     timeoutMs: 5000,
   })
   $.ui.toast(ran.exitCode === 0 ? T.reverted(path) : T.revertFailed(ran.stderr.trim().split('\n')[0] ?? ''))
-  await refreshDiff($)
+  await refreshPicked($)
 }
 
 // 처음 상태가 펼침인 행(묶음 안의 편집)도 있어서, 지금 보이는 상태를 받아 뒤집는다.
@@ -1196,7 +1390,14 @@ async function openPreview($: EngineInterface, path: string, focus = false) {
   return { file, isPlaced: opened.isPlaced }
 }
 
-// o: 미리보기 문서를 브라우저 창으로. 패널은 터미널의 45%를 넘지 못해 창 전체로 보려면 바깥 창이 필요하다.
+const FOLDER_MIN = 5
+// w: 미리보기를 터미널 창 전체로, 다시 누르면(또는 Esc) 옆 패널로. 창 전체는 사람이 연 때만 앉으므로,
+// 버튼은 이 약속을 돌려줘야 한다: 누름이 먼저 끝나면 엔진은 플러그인이 연 것으로 보고 옆에 둔다(2.1.358 실측).
+async function togglePreviewFull($: EngineInterface, title: string, isFull: boolean) {
+  await $.ui.open({ ...(await paneLook($)), id: PREVIEW_PANE, title, focus: true, ...(isFull ? {} : { placement: 'full' as const }) })
+}
+
+// o: 미리보기 문서를 브라우저 창으로(그림과 mermaid 를 진짜 그림으로 보거나 터미널 옆에 띄워 둘 때).
 // 엔진 임시 폴더에 HTML 을 쓰고 엔진이 브라우저를 여는 것처럼 macOS 는 open, 그 밖은 xdg-open 으로 연다.
 // 운영체제는 $.session.machine 으로 안다(2.1.328). 전에는 xdg-open 이 없으면 open 을 불렀는데, 리눅스의 open 은 openvt 다.
 // 그 호출이 거부되면(2.1.330 서버) 모르는 시스템으로 보고 xdg-open 으로 연다.
@@ -1246,10 +1447,12 @@ function previewIcon(els: Els, $: EngineInterface, key: string, path: string, ba
 }
 
 async function openDiffAt($: EngineInterface, path: string, line?: number) {
+  // 저장소 탭 맞추기는 덤이다: 못 찾아도 보던 저장소에서 파일을 찾는다.
+  await pickRepoOf($, path).catch(() => undefined)
   await refreshDiffView($, 'uncommitted')
-  const inGit = matchDiffFile(await read($, diff), path)
+  const inGit = matchDiffFile(await pickedFiles($), path)
   // git 이 모르는 파일(저장소 밖)은 세션 편집 기록에서 찾는다. 경로는 도구가 준 절대 경로다.
-  const outside = inGit === null ? matchDiffFile(outsideEdits(await read($, sessionEdits), await read($, repo)), path) : null
+  const outside = inGit === null && (await read($, repoPick)) === null ? matchDiffFile(outsideEdits(await read($, sessionEdits), await read($, repo)), path) : null
   // 이미 커밋한 파일(리뷰 결과 패널 등): 브랜치 diff, 거기도 없으면 그 파일을 마지막으로 바꾼 커밋에서 찾는다.
   const target = inGit ?? (outside === null ? await committedTarget($, path) : `${OUTSIDE}${outside}`)
   await $.ui.open({ ...(await paneLook($)), id: PANE, title: T.paneChanges, focus: true })
@@ -1267,6 +1470,7 @@ async function openDiffAt($: EngineInterface, path: string, line?: number) {
 // 줄로 가기: 그 파일 diff 에서 줄 둘레 FOCUS_AROUND 줄을 새 쪽 파일(작업 트리, 커밋별이면 그 커밋)에서 읽어 편다
 // (안 바뀐 구간이나 마지막 hunk 뒤라 diff 에 없던 줄). 그 줄을 표시하고, 그려진 위치를 받아 위로 몇 줄 남기고 스크롤한다.
 const FOCUS_AROUND = 8
+const NO_FILES: FileDiff[] = []
 const FOCUS_ABOVE = 6
 let diffJump: { key: string; newNo: number; seq: number } | null = null
 let diffJumpTop: { seq: number; top: number } | null = null
@@ -1275,7 +1479,7 @@ let jumpSeq = 0
 async function focusLine($: EngineInterface, id: string, line: number): Promise<boolean> {
   const view = await read($, diffView)
   const commit = id.startsWith('c:') ? view.commits.find(row => id.startsWith(`c:${row.short}:`)) : undefined
-  const files = commit ? (view.commitFiles[commit.sha] ?? []) : id.startsWith('b:') ? view.files : await read($, diff)
+  const files = commit ? (view.commitFiles[commit.sha] ?? []) : id.startsWith('b:') ? view.files : await pickedFiles($)
   const path = commit ? id.slice(`c:${commit.short}:`.length) : id.startsWith('b:') ? id.slice(2) : id
   const file = files.find(row => row.path === path)
   if (!file?.patch) return false
@@ -1307,7 +1511,7 @@ async function committedTarget($: EngineInterface, path: string): Promise<string
   const branch = matchDiffFile((await read($, diffView)).files, path)
   if (branch !== null) return `b:${branch}`
   // 경로는 stdin 으로 넘긴다(바뀌는 인자를 명령에 넣지 않는다). git log --stdin 은 -- 뒤 줄을 경로로 읽는다.
-  const last = await $.process.run(['git', 'log', LOG_FORMAT, '-n1', '--stdin'], { timeoutMs: 8000, stdin: `HEAD\n--\n${path}\n` }).catch(() => null)
+  const last = await $.process.run(['git', 'log', LOG_FORMAT, '-n1', '--stdin'], { timeoutMs: 8000, cwd: await pickedDir($), stdin: `HEAD\n--\n${path}\n` }).catch(() => null)
   const commit = last?.exitCode === 0 ? parseCommits(last.stdout)[0] : undefined
   const files = commit ? await commitDiffs($, [commit.sha]) : {}
   const file = commit ? matchDiffFile(files[commit.sha] ?? [], path) : null
@@ -1455,6 +1659,7 @@ async function refreshPr($: EngineInterface, force: boolean) {
 }
 
 async function openDiff($: EngineInterface, scope?: DiffScope) {
+  await refreshRepoTabs($).catch(() => undefined)
   await refreshDiffView($, scope)
   await $.ui.open({ ...(await paneLook($)), id: PANE, title: T.paneChanges, focus: true })
   // 맨 위에서 보여 준다. 다시 연 패널의 창도 이 스크롤로 맞춰진다.
@@ -1603,10 +1808,12 @@ async function saveComment($: EngineInterface, draft: CommentDraft, lines: DiffL
   await cancelComment($)
   if (body === '' || lines.length === 0) return
   const end = lines[lines.length - 1] as DiffLine
+  const dir = isDocComment(draft) ? null : await read($, repoPick)
+  const place = dir === null ? { path: draft.path } : { repo: dir, path: `${dir}/${draft.path}` }
   // 댓글은 리로드 뒤에도 남는데 commentSeq 는 0 으로 돌아가므로, 남은 것보다 큰 번호를 준다(형제가 id 로 지운다).
-  await update($, lineComments, list => {
+  await updateComments($, list => {
     commentSeq = Math.max(commentSeq, ...list.map(item => Number(item.id) || 0)) + 1
-    return [...list, { id: String(commentSeq), patch: draft.patch, path: draft.path, scope: draft.scope, end: lineRef(end), lines, body }]
+    return [...list, { id: String(commentSeq), patch: draft.patch, ...place, scope: draft.scope, end: lineRef(end), lines, body }]
   })
 }
 
@@ -1679,14 +1886,15 @@ async function quoteSelection($: EngineInterface, answer = '') {
 
 // diff 패널의 브랜치·커밋 범위. 커밋 안 한 변경은 refreshDiff 의 diff 를 그대로 쓴다.
 async function findBase($: EngineInterface) {
-  const [originHead, state, view] = await Promise.all([$.process.run(['git', 'symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'], { timeoutMs: 8000 }), read($, pr), read($, diffView)])
+  const dir = await pickedDir($)
+  const [originHead, state, view] = await Promise.all([$.process.run(['git', 'symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'], { timeoutMs: 8000, cwd: dir }), read($, pr), read($, diffView)])
   // 사람이 고른 기준이 먼저, 그 브랜치가 없어졌으면 자동 후보로.
-  const auto = baseCandidates(state?.pr?.base ?? null, originHead.exitCode === 0 ? originHead.stdout.trim() : null)
+  const auto = baseCandidates(dir === undefined ? (state?.pr?.base ?? null) : null, originHead.exitCode === 0 ? originHead.stdout.trim() : null)
   const candidates = view.baseRef ? [view.baseRef, ...auto.filter(ref => ref !== view.baseRef)] : auto
   for (const ref of candidates) {
-    const found = await $.process.run(['git', 'rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { timeoutMs: 8000 })
+    const found = await $.process.run(['git', 'rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { timeoutMs: 8000, cwd: dir })
     if (found.exitCode !== 0) continue
-    const base = await $.process.run(['git', 'merge-base', 'HEAD', ref], { timeoutMs: 8000 })
+    const base = await $.process.run(['git', 'merge-base', 'HEAD', ref], { timeoutMs: 8000, cwd: dir })
     if (base.exitCode === 0 && base.stdout.trim() !== '') return { ref, sha: base.stdout.trim() }
   }
   return null
@@ -1694,14 +1902,15 @@ async function findBase($: EngineInterface) {
 
 // 기준 고르기: 목록이 열려 있으면 닫고, 아니면 최근 커밋 순 브랜치(로컬·원격)를 읽어 연다. 지금 기준이 목록에 없으면 맨 앞에.
 async function toggleBases($: EngineInterface) {
+  const dir = await pickedDir($)
   const view = await read($, diffView)
   if (view.bases) {
     await update($, diffView, previous => ({ ...previous, bases: null }))
     return
   }
   const [refs, branch] = await Promise.all([
-    $.process.run(['git', 'for-each-ref', '--sort=-committerdate', '--count=40', '--format=%(refname)', 'refs/heads', 'refs/remotes'], { timeoutMs: 5000 }).catch(() => null),
-    $.process.run(['git', 'rev-parse', '--abbrev-ref', 'HEAD'], { timeoutMs: 5000 }).catch(() => null),
+    $.process.run(['git', 'for-each-ref', '--sort=-committerdate', '--count=40', '--format=%(refname)', 'refs/heads', 'refs/remotes'], { timeoutMs: 5000, cwd: dir }).catch(() => null),
+    $.process.run(['git', 'rev-parse', '--abbrev-ref', 'HEAD'], { timeoutMs: 5000, cwd: dir }).catch(() => null),
   ])
   const found = refs?.exitCode === 0 ? branchChoices(refs.stdout, branch?.exitCode === 0 ? branch.stdout.trim() : null) : []
   const now = view.base?.ref
@@ -1740,11 +1949,11 @@ async function openGap($: EngineInterface, at: GapPress) {
 // 새 쪽 파일의 줄들. 커밋 안의 파일은 git cat-file 로(커밋:경로는 stdin 으로), 첫 줄은 머리말이고 끝에 줄바꿈 하나가 붙는다.
 async function gapSource($: EngineInterface, path: string, source: GapSource): Promise<string[] | null> {
   if (source.kind === 'worktree') {
-    const root = (await read($, repo))?.root
+    const root = (await read($, repoPick)) ?? (await read($, repo))?.root
     const text = root ? await $.fs.read(`${root}/${path}`).catch(() => null) : null
     return text === null ? null : text.split('\n')
   }
-  const ran = await $.process.run(['git', 'cat-file', '--batch'], { timeoutMs: 5000, stdin: `${source.sha}:${path}\n` }).catch(() => null)
+  const ran = await $.process.run(['git', 'cat-file', '--batch'], { timeoutMs: 5000, cwd: await pickedDir($), stdin: `${source.sha}:${path}\n` }).catch(() => null)
   const end = ran?.exitCode === 0 ? ran.stdout.indexOf('\n') : -1
   if (!ran || end < 0 || !ran.stdout.slice(0, end).includes(' blob ')) return null
   return ran.stdout.slice(end + 1).replace(/\n$/, '').split('\n')
@@ -1775,23 +1984,24 @@ async function refreshDiffView($: EngineInterface, scope?: DiffScope) {
   const view = await read($, diffView)
   const next = scope ?? view.scope
   if (next === 'uncommitted') {
-    await refreshDiff($)
+    await refreshPicked($)
     await update($, diffView, previous => ({ ...previous, scope: next }))
     return
   }
   const base = await findBase($)
+  const dir = await pickedDir($)
   if (next === 'branch') {
-    await refreshDiff($)
-    const ran = base ? await $.process.run(['git', 'diff', base.sha, '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/'], { timeoutMs: 8000 }) : null
+    await refreshPicked($)
+    const ran = base ? await $.process.run(['git', 'diff', base.sha, '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/'], { timeoutMs: 8000, cwd: dir }) : null
     // 브랜치 전체에도 아직 git 에 없는 새 파일을 넣는다(커밋 안 한 변경 쪽에서 이미 읽었다)
-    const fresh = (await read($, diff)).filter(file => file.isNew)
+    const fresh = (await pickedFiles($)).filter(file => file.isNew)
     const files = ran && ran.exitCode === 0 ? [...parseDiff(ran.stdout), ...fresh] : []
     await update($, diffView, previous => fitView({ ...previous, scope: next, base, files }))
     return
   }
   const log = base
-    ? await $.process.run(['git', 'log', LOG_FORMAT, `-n${MAX_COMMITS}`, `${base.sha}..HEAD`], { timeoutMs: 8000 })
-    : await $.process.run(['git', 'log', LOG_FORMAT, `-n${MAX_COMMITS}`], { timeoutMs: 8000 })
+    ? await $.process.run(['git', 'log', LOG_FORMAT, `-n${MAX_COMMITS}`, `${base.sha}..HEAD`], { timeoutMs: 8000, cwd: dir })
+    : await $.process.run(['git', 'log', LOG_FORMAT, `-n${MAX_COMMITS}`], { timeoutMs: 8000, cwd: dir })
   const commits = log.exitCode === 0 ? parseCommits(log.stdout) : []
   // 목록에 남은 커밋만 펼친 채로 둔다
   const keep = new Set(commits.map(commit => commit.sha))
@@ -1808,7 +2018,7 @@ async function refreshDiffView($: EngineInterface, scope?: DiffScope) {
 async function commitDiffs($: EngineInterface, shas: string[]): Promise<Record<string, FileDiff[]>> {
   // 시간을 넘기거나 git 을 못 띄우면 빈 커밋으로 둔다: 커밋 줄·z 는 결과를 기다리지 않아 던지면 아무도 못 받는다.
   const stdin = `${shas.join('\n')}\n`
-  const ran = await $.process.run(['git', 'show', '--stdin', '--format=%x1e%H', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/'], { timeoutMs: 8000, stdin }).catch(() => ({ exitCode: 1, stdout: '' }))
+  const ran = await $.process.run(['git', 'show', '--stdin', '--format=%x1e%H', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/'], { timeoutMs: 8000, cwd: await pickedDir($), stdin }).catch(() => ({ exitCode: 1, stdout: '' }))
   const found = ran.exitCode === 0 ? splitCommitDiffs(ran.stdout) : {}
   return Object.fromEntries(shas.map(sha => [sha, found[sha] ?? []]))
 }
@@ -2086,7 +2296,12 @@ function refreshSessionState($: EngineInterface, showPr: boolean) {
   inTurn = false
   narration = null
   turnPatches.clear()
-  void refreshRuns($).catch(() => undefined)
+  cardSeq = 0
+  restoring = []
+  void readSavedCards($)
+    .catch(() => undefined)
+    .then(() => refreshRuns($))
+    .catch(() => undefined)
   void refreshImages($).catch(() => undefined)
   void refreshAgents($).catch(() => undefined)
   void refreshGraphics($).catch(() => undefined)
@@ -2271,11 +2486,30 @@ async function copyText($: EngineInterface, text: string, press: UiPressArgument
   $.ui.toast(copied.isCopied ? T.copied(what, lines) : T.copyFailed(copied.reason))
 }
 
+function saveCard($: EngineInterface, card: SavedCard) {
+  return update($, memberOf(savedCards, { requestId: String(card.seq % TURN_CARDS) }), () => card, { lasts: 'transcript' })
+}
+
+// 이어 연 세션(--continue, /resume)의 카드를 읽는다. 칸 0 은 카드가 하나라도 있으면 늘 있어, 새 세션은 한 번만 묻는다.
+async function readSavedCards($: EngineInterface) {
+  const slot = (index: number) => read($, memberOf(savedCards, { requestId: String(index) }))
+  const first = await slot(0)
+  const rest = first === null ? [] : await Promise.all(Array.from({ length: TURN_CARDS - 1 }, (_, index) => slot(index + 1)))
+  restoring = [first, ...rest].filter(card => card !== null)
+  cardSeq = Math.max(-1, ...restoring.map(card => card.seq)) + 1
+}
+
 async function refreshRuns($: EngineInterface) {
   // 겹쳐 부르면 가장 늦게 시작한 것만 쓴다: 먼저 읽은 기록이 나중에 끝나 새 값을 덮지 않게.
   const seq = ++refreshSeq
   const messages = await $.session.messages()
   if (seq !== refreshSeq) return
+  if (restoring.length > 0) {
+    const back = restoredCards(restoring, messages.flatMap(message => (message.role === 'assistant' ? [message.text] : [])))
+    restoring = []
+    // 플러그인만 다시 올렸으면 카드가 그대로 있다.
+    await update($, turnCards, cards => (cards.length > 0 ? cards : back))
+  }
   // 이 읽기보다 늦게 스트림에서 온 호출은 아직 기록에 없다: 지우지 않고 예측 자리에 둔다.
   const computed = computeRuns(messages)
   predicted = predicted.filter(item => computed.firstOf[item.call.tool_use_id] === undefined)
@@ -2679,7 +2913,7 @@ async function refreshAgentDetail($: EngineInterface) {
   const id = await read($, agentView)
   if (id === null) return
   const task = (await read($, agents))[id]
-  if (task?.kind === 'shell' || task?.kind === 'monitor') {
+  if (task && isProcess(task)) {
     const raw = task.outputFile ? await outputTail($, task.outputFile) : null
     const text = raw === null ? null : tailOf(raw, OUTPUT_LINES)
     await update($, taskOutput, () => ({ id, text }))
@@ -2965,8 +3199,9 @@ async function stopTask($: EngineInterface, task: AgentRecord, isArmed: boolean)
 
 // 아래턱 오른쪽의 "⋯ 2": 도는 백그라운드 작업(에이전트·셸·모니터) 수, 누르면 /desk-tasks 패널.
 // PR 칩이 안 풀린 리뷰를 ◆ 로 쓰므로 겹치지 않는 기호를 쓴다.
-function agentsChip(els: Els, $: EngineInterface, records: Record<string, AgentRecord>) {
-  const live = Object.values(records).filter(agent => isLive(agent.status)).length
+// 엔진 바닥글의 수처럼 예약도 센다(2.1.329).
+function agentsChip(els: Els, $: EngineInterface, records: Record<string, AgentRecord>, waiting: number) {
+  const live = Object.values(records).filter(agent => isLive(agent.status)).length + waiting
   if (live === 0) return null
   const { Box, Text, Button } = els
   const label = String(live)
@@ -3090,7 +3325,7 @@ function commentNoteRow($: EngineInterface, els: Els, key: string, comment: Line
           {`  ${comment.body.replaceAll('\n', ' ↵ ')}`}
         </Text>
       </Box>
-      <Button key={`comment-del-${comment.id}`} plain dimColor label={iconLabel('✕')} onPress={() => void update($, lineComments, list => list.filter(item => item.id !== comment.id))} />
+      <Button key={`comment-del-${comment.id}`} plain dimColor label={iconLabel('✕')} onPress={() => void updateComments($, list => list.filter(item => item.id !== comment.id))} />
     </Box>
   )
 }
@@ -3224,7 +3459,8 @@ const agentElapsed = (agent: AgentRecord, now: number) =>
   agent.startedAt === undefined ? undefined : formatElapsed((agent.endedAt ?? now) - agent.startedAt)
 
 // 목록의 카드 한 장: 데스크톱 Background tasks 처럼 제목, 종류·시간, 모델·토큰·도구 수·하는 일·대화 보기.
-const KIND_LABEL = (agent: AgentRecord) => (agent.kind === 'shell' ? T.kindShell : agent.kind === 'monitor' ? T.kindMonitor : agent.type)
+const KIND_LABEL = (agent: AgentRecord) =>
+  agent.kind === 'shell' ? T.kindShell : agent.kind === 'monitor' ? T.kindMonitor : agent.kind === 'workflow' ? T.kindWorkflow : agent.kind === 'mcp' ? T.kindMcp : agent.type
 // 설명 앞 줄머리: 엔진 하단 목록처럼 SendMessage 이름(route-agent 등)이고, 이름 없는 에이전트는 비운다(설명만).
 // 셸·모니터는 종류. 에이전트 종류(general-purpose)는 여럿이 같아 구별이 안 된다.
 const AGENT_LABEL = (agent: AgentRecord) => agent.name ?? ((agent.kind ?? 'agent') === 'agent' ? undefined : KIND_LABEL(agent))
@@ -3232,6 +3468,38 @@ const AGENT_LABEL = (agent: AgentRecord) => agent.name ?? ((agent.kind ?? 'agent
 const AGENT_TITLE = (agent: AgentRecord) => AGENT_LABEL(agent) ?? agent.description
 
 // 도는 작업의 멈춤 버튼: 한 번 누르면 "멈출까요?", 5초 안에 한 번 더 누르면 멈춘다.
+// 예약을 지운다. 멈춤 버튼처럼 두 번 눌러야 한다.
+async function stopScheduled($: EngineInterface, task: ScheduledTask, isArmed: boolean) {
+  const key = `stop:${task.id}`
+  await update($, open, state => ({ ...state, [key]: !isArmed }))
+  if (!isArmed) {
+    $.clock.after(STOP_ARM_MS, () => void update($, open, state => ({ ...state, [key]: false })))
+    return
+  }
+  const ran = await $.tool.call({ tool: 'CronDelete', id: task.id } as never).catch((error: unknown) => ({ deny: String(error) }))
+  const failure = 'deny' in ran && ran.deny !== undefined ? ran.deny : 'isError' in ran && ran.isError ? (ran.text ?? '') : null
+  if (failure !== null) {
+    $.ui.toast(T.stopFailed(failure))
+    return
+  }
+  await update($, scheduled, list => list.filter(item => item.id !== task.id))
+  $.ui.toast(T.unscheduled)
+}
+
+function scheduledRow(els: Els, $: EngineInterface, task: ScheduledTask, columns: number, armed: Record<string, boolean>) {
+  const { Box, Text, Button } = els
+  const isArmed = armed[`stop:${task.id}`] ?? false
+  return (
+    <Box key={`scheduled-${task.id}`} flexDirection="column" borderStyle="round" borderColor={COLORS.border} paddingX={1}>
+      <Text color={COLORS.text}>{clip(task.prompt.split('\n')[0] ?? '', Math.max(10, columns - 6))}</Text>
+      <Box columnGap={2}>
+        <Text color={COLORS.muted}>{`◷ ${scheduleLabel(task.schedule, task.isRecurring)}`}</Text>
+        <Button key={`unschedule-${task.id}`} plain dimColor={!isArmed} label={isArmed ? T.stopConfirm : T.stop} onPress={() => void stopScheduled($, task, isArmed).catch(() => undefined)} />
+      </Box>
+    </Box>
+  )
+}
+
 function stopButton(els: Els, $: EngineInterface, agent: AgentRecord, armed: Record<string, boolean>) {
   const isArmed = armed[`stop:${agent.id}`] ?? false
   return (
@@ -3305,6 +3573,8 @@ type VirtualDiff = {
   columns: number
   wrap: boolean
   head: unknown[]
+  // 머리에서 빈 줄 위에 붙는 탭 줄 수(저장소 탭이 있으면 둘).
+  tabRows: number
   sections: DiffSection[]
   isFolded: (id: string) => boolean
   fileHeader: (file: FileDiff, prefix: string, canRevert: boolean, indent: number) => unknown
@@ -3442,7 +3712,7 @@ function virtualDiff(v: VirtualDiff) {
 
   // 머리(범위 탭 아래 한 칸), 그리고 목록 앞과 git 밖 편집 묶음 앞에만 빈 줄. 파일 머리 띠끼리는 띄우지 않는다(데스크톱처럼 띠 바탕으로 나뉜다).
   v.head.forEach((node, index) => {
-    if (index === 1) spacer('h-gap')
+    if (index === v.tabRows) spacer('h-gap')
     items.push({ key: `h-${index}`, height: 1, always: true, node: () => node })
   })
   const heads: { id: string; key: string }[] = []
@@ -3499,6 +3769,18 @@ function virtualDiff(v: VirtualDiff) {
   const steps = windowPlan(items, windowTop, rows, v.span.margin)
   const drawn = steps.map((step, index) => ('skip' in step ? <Box key={`skip-${index}`} height={step.skip} /> : items[step.draw]?.node()))
   return <Box flexDirection="column">{drawn as never}</Box>
+}
+
+// 펼친 파일 호출의 맨 위 줄: 누르면 엔진의 파일 보기가 열리는 경로(기본 도구 행의 경로처럼). 작업 폴더 밖은 엔진이 열지 않는다.
+function callPath({ Text, Link }: Els, call: RunCall) {
+  const fields = fieldsOf(call.input)
+  const path = stringField(fields, 'file_path') ?? stringField(fields, 'notebook_path')
+  if (path === undefined || linkBase === null || !isWide || !path.startsWith(`${linkBase}/`)) return null
+  return (
+    <Text color={COLORS.muted} wrap="truncate-start">
+      <Link href={fileUrl(linkBase, path)}>{path.slice(linkBase.length + 1)}</Link>
+    </Text>
+  )
 }
 
 // 호출 하나를 펼쳤을 때: 명령과 출력, 편집 diff, 새 파일 내용.
@@ -3835,6 +4117,7 @@ function callLine(els: Els, $: EngineInterface, call: RunCall, openState: Record
       </Box>
       {isOpen && (
         <Box marginLeft={2} borderStyle="round" borderColor={COLORS.border} paddingX={1} flexDirection="column">
+          {callPath(els, call)}
           {callDetail(els, call, columns - indent - 6)}
         </Box>
       )}
@@ -3899,15 +4182,16 @@ export const hasOtherRows = (props: { calls: ReadonlyArray<ToolGroupCall>; isCal
 // 막혀 돌지 않은 호출에 표시를 단다(notRun 기록에서).
 const markNotRun = (calls: RunCall[], marks: Record<string, true>): RunCall[] => calls.map(call => (marks[call.tool_use_id] ? { ...call, isNotRun: true } : call))
 
-const asRunCall = (call: ToolGroupCall | (Call & { tool_use_id: string })): RunCall => ({
-  tool_use_id: call.tool_use_id ?? '',
-  tool: call.tool,
-  input: call.input,
-  isRunning: call.isRunning,
-  isErrored: call.isErrored,
-  isInterrupted: call.isInterrupted,
-  output: call.output,
-})
+const asRunCall = (call: ToolGroupCall | (Call & { tool_use_id: string })): RunCall =>
+  shownCall({
+    tool_use_id: call.tool_use_id ?? '',
+    tool: call.tool,
+    input: call.input,
+    isRunning: call.isRunning,
+    isErrored: call.isErrored,
+    isInterrupted: call.isInterrupted,
+    output: call.output,
+  })
 
 // 내 말풍선 위치(설정 메뉴의 bubbleSide). 왼쪽이 기본: 엔진이 말풍선 아래에 그리는 첨부 줄(└ …)이 왼쪽이라 나란해진다.
 export function bubbleSide(options: Record<string, unknown>): 'left' | 'right' {
@@ -3964,7 +4248,7 @@ export const register: Register = (on, options) => {
     const done = await next(e)
     const ids = Array.isArray(e.value?.ids) ? e.value.ids : []
     if (ids.length > 0) {
-      await update($, lineComments, list => list.filter(item => !ids.includes(item.id))).catch(() => undefined)
+      await updateComments($, list => list.filter(item => !ids.includes(item.id))).catch(() => undefined)
       $.ui.toast(T.commentsSent(ids.length))
     }
     return done
@@ -4131,7 +4415,7 @@ export const register: Register = (on, options) => {
     })
     if ('drop' in submitted) dropSent(shown)
     if (notes.length > 0 && !('drop' in submitted)) {
-      await update($, lineComments, list => list.filter(item => !notes.some(sent => sent.id === item.id)))
+      await updateComments($, list => list.filter(item => !notes.some(sent => sent.id === item.id)))
       $.ui.toast(T.commentsSent(notes.length))
     }
     // 붙여 넣은 이미지가 저장된 뒤 다시 훑는다. 말풍선이 이 값을 읽어 썸네일로 다시 그려진다.
@@ -4141,6 +4425,7 @@ export const register: Register = (on, options) => {
 
   // 대화에 메시지가 붙을 때마다 도구 묶음을 다시 계산한다. 첫 행이 이 값을 읽어 다시 그려진다.
   on('session.append', async ($, e, next) => {
+    if (e.agentId === undefined && e.message.type === 'system' && e.message.name === 'turn_duration') endedRow = e.uuid ?? null
     const appended = await next(e)
     // 댓글을 실은 프롬프트 바로 밑에 그 댓글을 보이는 행을 남긴다. system 행이라 모델은 읽지 않고(이미 context 로 갔다),
     // 대화 기록에 들어 재개한 세션에도 보인다. 우리가 붙인 context 행이 붙을 때를 기준으로 한다: 턴 도중에 친 프롬프트는
@@ -4194,17 +4479,38 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
+  // 턴이 끝날 때 엔진이 Stop 훅에 주는 도는 작업과 예약(2.1.329 의 /tasks 와 같은 것)을 읽기만 한다. $ 에는 예약을 묻는 호출이 없다.
+  on('classic.Stop', async ($, e, next) => {
+    void (async () => {
+      const crons = (e.session_crons ?? []).map(cron => ({ id: cron.id, schedule: cron.schedule, isRecurring: cron.recurring, prompt: cron.prompt }))
+      if (!sameJson(await read($, scheduled), crons)) await update($, scheduled, () => crons)
+      const records = await read($, agents)
+      const now = await $.clock.now()
+      const list = e.background_tasks ?? []
+      const synced = syncBackground(records, list, now)
+      if (sameJson(synced, records)) return
+      await update($, agents, current => syncBackground(current, list, now))
+      if (Object.values(synced).some(task => isLive(task.status))) startAgentClock($)
+    })().catch(() => undefined)
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
   on('turn.complete', async ($, e, next) => {
     const done = await next(e)
     if (e.agentId === undefined) {
       // 턴 동안 붙여 온 묶음·설명·할 일을 기록으로 다시 맞춘다.
       inTurn = false
+      for (const [name, isFile] of namedFiles) if (!isFile) namedFiles.delete(name)
       void refreshRuns($).catch(() => undefined)
       const files = await read($, pendingEdits)
-      const text = done.text.trim().slice(0, MAX_COPY)
+      const answer = done.text.trim()
+      const turnRow = endedRow === null ? {} : { row: endedRow }
+      endedRow = null
+      const text = answer.slice(0, MAX_COPY)
       const stats = turnStats(await read($, turnActivity), await read($, tasks), e.durationMs)
       if (files.length > 0 || text !== '') {
-        await update($, turnCards, cards => [...cards, { durationMs: e.durationMs, files, text, stats }].slice(-TURN_CARDS))
+        await update($, turnCards, cards => [...cards, { ...turnRow, durationMs: e.durationMs, files, text, stats }].slice(-TURN_CARDS))
+        void saveCard($, { seq: cardSeq++, ...turnRow, durationMs: e.durationMs, files: files.slice(0, SAVED_FILES), stats, mark: answerMark(answer) }).catch(() => undefined)
       }
       stopProcWatch()
       await update($, turnActivity, state => ({ ...state, calls: [], proc: null, idleSince: null }))
@@ -4383,10 +4689,13 @@ export const register: Register = (on, options) => {
     if (agentId !== undefined) await patchAgent($, agentId, agent => ({ toolUses: agent.toolUses + 1, activity })).catch(() => undefined)
     const startedAt = await $.clock.now()
     // 메인 대화의 호출은 진행 띠의 "지금" 줄에. Bash 는 띄운 프로세스도 읽는다(짧은 명령은 첫 읽기 전에 끝난다).
-    const tool = String(e.tool)
-    await logCall($, { id: e.tool_use_id, loop: agentId, tool, label: logLabel(tool, e), kind: kindOf(tool, stringField(fieldsOf(e), 'command')), start: startedAt }).catch(() => undefined)
+    // web-fetch 에이전트는 띠·활동 기록에도 페이지 읽기로 적는다.
+    const isFetch = isFetchAgent(String(e.tool), e)
+    const tool = isFetch ? 'WebFetch' : String(e.tool)
+    const shown = isFetch ? fetchInput(e) : e
+    await logCall($, { id: e.tool_use_id, loop: agentId, tool, label: logLabel(tool, shown), kind: kindOf(tool, stringField(fieldsOf(e), 'command')), start: startedAt }).catch(() => undefined)
     if (agentId === undefined) {
-      const call = { id: e.tool_use_id, tool, label: callLabel(tool, e), startedAt }
+      const call = { id: e.tool_use_id, tool, label: callLabel(tool, shown), startedAt }
       await update($, turnActivity, state => ({ ...state, calls: [...(state.calls ?? []), call] })).catch(() => undefined)
       if (tool === 'Bash') startProcWatch($)
     }
@@ -4405,7 +4714,7 @@ export const register: Register = (on, options) => {
     // 서브에이전트 호출은 묶음 줄에 그리지 않고, $.tool.check 는 메인 세션 기준으로 답해 묻지 않는다.
     // 사람이 거절한 호출도 돌지 않았으니 명령 수·실패 수에 넣지 않는다(묶음 줄 표시는 그린 결과 글에서 가린다).
     const isRejectedRun = agentId === undefined && ran.isError === true && isRejectedOutput(ran.text)
-    const isNotRun = agentId === undefined && ran.isError === true && !isRejectedRun && (await isDenied($, tool, e))
+    const isNotRun = agentId === undefined && ran.isError === true && !isRejectedRun && (await isDenied($, String(e.tool), e))
     settle(isNotRun || isRejectedRun)
     // 메인 대화의 호출은 결과를 바로 묶음에 둔다(턴 동안은 기록을 다시 읽지 않는다). 할 일 도구는 목록에도.
     if (agentId === undefined) {
@@ -4449,6 +4758,7 @@ export const register: Register = (on, options) => {
     // 도구 결과를 git 실행 시간만큼 붙잡지 않도록 기다리지 않는다. 실패는 패널이 비어 보일 뿐이다.
     if (EDITING_TOOLS.has(String(e.tool))) {
       void refreshDiff($).catch(() => undefined)
+      void refreshOtherIfShown($).catch(() => undefined)
     }
     return ran
   })
@@ -4551,14 +4861,21 @@ export const register: Register = (on, options) => {
       return next(e)
     }
     const els = $.ui.resolve(e)
-    const face = await read($, surface)
+    const [face, root] = await Promise.all([read($, surface), read($, linkRoot)])
     const columns = (e.viewport?.columns ?? 80) - 2
+    const isLinked = root !== null && canLink(e.viewport)
+    if (isLinked) await linkable($, root, e.props.text).catch(() => undefined)
 
-    return (
+    const names = isLinked ? codeNames(e.props.text).filter(name => namedFiles.get(`${root}/${name}`) === true).join() : ''
+    const key = [columns, face?.bubble ?? '', isLinked ? root : '', names, e.props.isFirstOfReply].join('\0')
+    return keptReply(e.props.text, key, () => next.signal.aborted, () => (
       <els.Box flexDirection="column" marginTop={e.props.isFirstOfReply ? 1 : 0}>
-        {renderMarkdown(e.props.text, els, { ...COLORS, ...(face ? { codeBg: face.bubble } : {}) }, columns, { onCopy: (source, press) => void copyText($, source, press, 'code') })}
+        {renderMarkdown(e.props.text, els, { ...COLORS, ...(face ? { codeBg: face.bubble } : {}) }, columns, {
+          ...(isLinked ? { fileHref: hrefIn(root) } : {}),
+          onCopy: (source, press) => void copyText($, source, press, 'code'),
+        })}
       </els.Box>
-    )
+    ))
   })
 
   // 도구 호출 행. 묶음의 첫 행이 묶음 전체 한 줄을 그리고, 나머지 행은 비운다.
@@ -4735,7 +5052,7 @@ export const register: Register = (on, options) => {
     const asked = await askCard($, els, e.props.bodyColumns, e.props.maxRows)
     const meter = contextMeter(els, $, await read($, usage), chipMode)
     const prState = showPr ? prChip(els, $, await read($, pr)) : null
-    const agentState = agentsChip(els, $, await read($, agents))
+    const agentState = agentsChip(els, $, await read($, agents), (await read($, scheduled)).length)
     const notesState = commentsChip(els, $, await read($, lineComments))
     const slackState = slackChip(els, $, await read($, slackUnread))
     const extras = [notesState, agentState, slackState, prState, meter].filter((chip): chip is NonNullable<typeof chip> => chip !== null)
@@ -4796,7 +5113,7 @@ export const register: Register = (on, options) => {
     ) : (
       engineLine
     )
-    const card = cardFor(await read($, turnCards), e.props.durationMs)
+    const card = cardFor(await read($, turnCards), e.props.durationMs, e.requestId)
     if (!card) return line
     const answer = card.text ?? ''
     // 데스크톱 답변 아래의 복사 버튼: 턴 끝 줄과 나란히, 오른쪽 끝에 흐리게. 그 줄이 위에 빈 줄을
@@ -5123,6 +5440,7 @@ export const register: Register = (on, options) => {
       read($, taskOutput),
       read($, agentClock),
     ])
+    const waiting = await read($, scheduled)
     const columns = Math.max(24, e.props.bodyColumns)
     // 메인 화면에 떠 있는 에이전트(엔진 작업 목록이나 '메인 화면에서 보기'로 연 것). 바뀌면 이 훅이 다시 돈다.
     const inView = e.props.view?.agentId
@@ -5131,7 +5449,7 @@ export const register: Register = (on, options) => {
     // 상세가 길면 위로 되돌아가지 않도록 맨 아래에도 같은 버튼을 둔다.
     const back = (key: string) => rowButton(els, { key, dimColor: true, hotkey: key === 'agent-back' ? 'b' : undefined, onPress: () => void openAgents($) }, `‹ ${T.agentBack}`)
     // 셸·모니터 상세: 데스크톱·엔진의 Shell details 처럼 상태, 실행 시간, 명령, 요약, 출력 끝부분.
-    if (agent && (agent.kind === 'shell' || agent.kind === 'monitor')) {
+    if (agent && isProcess(agent)) {
       const live = isLive(agent.status)
       const shownOutput = output?.id === agent.id ? output.text : null
       const field = (label: string, value: unknown) => (
@@ -5227,11 +5545,17 @@ export const register: Register = (on, options) => {
     const doneFolded = openState[DONE_FOLDED] ?? false
     return paneJumps($, els, e, (
       <Box flexDirection="column" rowGap={1}>
-        {live.length === 0 && done.length === 0 && <Text color={COLORS.muted}>{Object.keys(records).length > 0 ? T.tasksAllCleared : T.noAgents}</Text>}
+        {live.length === 0 && done.length === 0 && waiting.length === 0 && <Text color={COLORS.muted}>{Object.keys(records).length > 0 ? T.tasksAllCleared : T.noAgents}</Text>}
         {live.length > 0 && (
           <Box flexDirection="column">
             <Text color={COLORS.muted}>{T.agentsRunning}</Text>
             {live.map((item, index) => agentRow(els, $, item, index + 1, now, columns, openState, inView))}
+          </Box>
+        )}
+        {waiting.length > 0 && (
+          <Box flexDirection="column">
+            <Text color={COLORS.muted}>{T.tasksScheduled}</Text>
+            {waiting.map(item => scheduledRow(els, $, item, columns, openState))}
           </Box>
         )}
         {done.length > 0 && (
@@ -5282,14 +5606,20 @@ export const register: Register = (on, options) => {
     const toggleSource = () => void update($, previewSource, isOn => !isOn).catch(() => undefined)
     // 머리 줄: 이름(·댓글 수)과 버튼이 한 줄에 안 들어가면 버튼을 다음 줄로. 버튼 묶음은 줄어들지 않아,
     // 한 줄에 두면 마지막 버튼이 한 칸 폭으로 눌려 글자마다 세로로 접혔다(0.81.0).
+    const isFull = e.props.placement === 'full'
+    // 창 전체 자리는 전체 화면에만 있다. 거기 앉아 있으면 늘 돌아갈 버튼을 둔다.
+    const canFull = isFull || e.viewport?.isFullscreen === true
+    const fullLabel = isFull ? T.previewSide : T.previewFull
     const buttons = [
+      ...(canFull ? [fullLabel] : []),
       ...(file.error === undefined ? [isSource ? T.previewRendered : T.previewComment] : []),
       ...(isFile ? [T.previewReload, T.previewChanges] : []),
       ...(isFile && file.error === undefined ? [T.previewBrowser] : []),
     ]
     const buttonsWidth = buttons.reduce((sum, label) => sum + 3 + cellWidth(label), 0) + 2 * (buttons.length - 1)
     const nameWidth = cellWidth(previewName(file.path)) + (noted > 0 ? 1 + cellWidth(`✎ ${noted}`) : 0)
-    const isTwoRows = nameWidth + 2 + buttonsWidth > columns - 1
+    // 폴더는 줄어도 몇 칸은 차지한다(… 와 끝 글자).
+    const isTwoRows = nameWidth + (folder === '' ? 2 : 2 + FOLDER_MIN + 2) + buttonsWidth > columns - 1
     // 휠 한 칸마다 엔진이 트리를 통째로 다시 받아, 다 그리면 비용이 문서 길이만큼 는다: 창 둘레만 그리고(paneSpan),
     // 같은 구간에서 굴리는 동안은 만든 본문을 다시 쓴다.
     const isDrafting = draft?.patch === previewPatchKey(file.path)
@@ -5325,6 +5655,7 @@ export const register: Register = (on, options) => {
     }
     const buttonRow = (
       <Box key="preview-buttons" columnGap={2} flexShrink={0}>
+        {canFull && <Button key="preview-full" plain dimColor={!isFull} hotkey="w" label={fullLabel} onPress={() => togglePreviewFull($, previewName(file.path), isFull).catch(() => undefined)} />}
         {file.error === undefined && <Button key="preview-source" plain dimColor={!isSource} hotkey="c" label={isSource ? T.previewRendered : T.previewComment} onPress={toggleSource} />}
         {isFile && <Button key="preview-reload" plain dimColor hotkey="r" label={T.previewReload} onPress={() => void loadPreview($, file.path).catch(() => undefined)} />}
         {isFile && <Button key="preview-changes" plain dimColor hotkey="d" label={T.previewChanges} onPress={() => void openDiffAt($, file.path).catch(() => undefined)} />}
@@ -5433,7 +5764,8 @@ export const register: Register = (on, options) => {
     // 이 패널은 /desk-diff 로만 열리고 터미널에서 그린다.
     const els = $.ui.resolve(e) as Els
     const { Box, Text, Button, Code, Input } = els
-    const [uncommitted, view, armed, info, edits, home, face, draft, comments, gaps, filter, isWrapped] = await Promise.all([
+    const picked = await read($, repoPick)
+    const [mine, view, armed, own, edits, home, face, draft, allComments, gaps, filter, isWrapped, other, repos] = await Promise.all([
       read($, diff),
       read($, diffView),
       read($, open),
@@ -5446,7 +5778,13 @@ export const register: Register = (on, options) => {
       read($, diffGaps),
       read($, diffFilter),
       read($, diffWrap),
+      picked === null ? null : read($, otherRepo),
+      read($, repoTabs),
     ])
+    const uncommitted = picked === null ? mine : (other?.files ?? NO_FILES)
+    const info = picked === null ? own : (other?.info ?? null)
+    // 같은 경로의 파일이 저장소마다 있을 수 있어, 댓글은 단 저장소의 탭에만 보인다. 대개는 저장소가 하나라 거르지 않는다.
+    const comments = repos.length === 0 && picked === null ? allComments : allComments.filter(comment => (comment.repo ?? null) === picked)
     diffDrawnFolds = armed
     // 패널 몸통 폭: viewport.columns 는 패널 폭이 아니다(구분선을 끌면 어긋나 단어 강조 조각이 일찍 잘렸다).
     const columns = (e.props as { bodyColumns?: number }).bodyColumns ?? e.viewport?.columns ?? 80
@@ -5463,14 +5801,14 @@ export const register: Register = (on, options) => {
     }
     // 굴리기만 했으면(그리는 데 쓰는 값이 모두 같고 같은 구간) 만든 트리를 다시 쓴다. 댓글을 쓰는 동안은 입력칸이
     // 그때그때의 글(draftText)을 들고 있어야 해서 다시 쓰지 않는다.
-    const inputs = [span, columns, uncommitted, view, armed, info, edits, home, face, diffColors, comments, gaps, filter, isWrapped, diffJump, T.changesTitle]
+    const inputs = [span, columns, uncommitted, view, armed, info, edits, home, face, diffColors, comments, picked, repos, gaps, filter, isWrapped, diffJump, T.changesTitle]
     if (draft === null && diffTree && sameValue(diffTree.inputs, inputs)) {
       diffHeads = diffTree.heads
       return place(diffTree.tree)
     }
     const allFiles = view.scope === 'branch' ? view.files : uncommitted
     // 커밋 안 한 변경에는 git 이 못 보는 저장소 밖 편집을 세션 기록으로 덧붙인다.
-    const allOutside = view.scope === 'uncommitted' ? outsideEdits(edits, info) : []
+    const allOutside = view.scope === 'uncommitted' && picked === null ? outsideEdits(edits, info) : []
     // 파일 이름 거르기: 목록·n·p·z 는 걸러진 파일만. 제목의 파일 수와 +/− 합계는 전체로 센다.
     const query = filter.query.trim()
     const isMatch = (path: string) => matchesPath(path, query)
@@ -5645,6 +5983,22 @@ export const register: Register = (on, options) => {
         ))}
       </Box>
     )
+    // 저장소가 둘 이상일 때만 맨 윗줄에 저장소 탭.
+    const repoRow = repos.length > 0 && (
+      <Box key="diff-repos" columnGap={2} height={1} overflow="hidden">
+        {repos.map(tab => (
+          <Box key={`repo-box-${tab.dir ?? ''}`} flexShrink={0}>
+            <Button
+              key={`repo-${tab.dir ?? ''}`}
+              plain
+              dimColor={tab.dir !== picked}
+              label={`${tab.dir === picked ? '▣' : '▢'} ${tab.name}`}
+              onPress={() => void pickRepo($, tab.dir).then(() => refreshDiffView($)).catch(() => undefined)}
+            />
+          </Box>
+        ))}
+      </Box>
+    )
     const titleRow = (
       <Box key="diff-title" columnGap={1} height={1} overflow="hidden">
         <Box flexShrink={0}>
@@ -5665,7 +6019,7 @@ export const register: Register = (on, options) => {
     const tool = (node: unknown) => <Box flexShrink={0}>{node as never}</Box>
     const toolsRow = (
       <Box key="diff-tools" columnGap={2} height={1} overflow="hidden">
-        {tool(<Button key="refresh" plain dimColor hotkey="r" label="↻" onPress={() => void refreshDiffView($)} />)}
+        {tool(<Button key="refresh" plain dimColor hotkey="r" label="↻" onPress={() => void refreshRepoTabs($).catch(() => undefined).then(() => refreshDiffView($))} />)}
         {canStep && tool(<Button key="file-prev" plain dimColor hotkey="p" label={T.prevFile} onPress={() => void stepFile($, -1)} />)}
         {canStep && tool(<Button key="file-next" plain dimColor hotkey="n" label={T.nextFile} onPress={() => void stepFile($, 1)} />)}
         {(matchTotal > 1 || filter.isOpen) && tool(<Button key="filter" plain dimColor={!filter.isOpen} hotkey="f" label={T.filterFiles} onPress={() => void toggleFilter($)} />)}
@@ -5718,7 +6072,7 @@ export const register: Register = (on, options) => {
       </Box>
     )
     // 거르기 줄은 도구 줄 위에: 치는 동안 걸러진 수에 따라 도구 버튼이 나고 들면, 그보다 뒤에 그린 입력칸은 키를 잃는다(실화면).
-    const head = [tabs, titleRow, ...(filterRow ? [filterRow] : []), toolsRow, ...baseRows, ...(baseEmpty ? [baseEmpty] : [])]
+    const head = [...(repoRow ? [repoRow] : []), tabs, titleRow, ...(filterRow ? [filterRow] : []), toolsRow, ...baseRows, ...(baseEmpty ? [baseEmpty] : [])]
 
     if (face && diffColors) {
       const tree = virtualDiff({
@@ -5728,6 +6082,7 @@ export const register: Register = (on, options) => {
         columns,
         wrap: isWrapped === true,
         head,
+        tabRows: repoRow ? 2 : 1,
         sections: [
           ...(view.scope !== 'commits' && shownCount === 0 ? [{ kind: 'note' as const, key: 'empty', text: empty }] : []),
           ...(view.scope !== 'commits'
@@ -5783,8 +6138,8 @@ export const register: Register = (on, options) => {
     diffHeads = []
     return paneJumps($, els, e, (
       <Box flexDirection="column" rowGap={1}>
-        {tabs}
-        <Box flexDirection="column">{head.slice(1) as never}</Box>
+        <Box flexDirection="column">{head.slice(0, repoRow ? 2 : 1) as never}</Box>
+        <Box flexDirection="column">{head.slice(repoRow ? 2 : 1) as never}</Box>
         {view.scope !== 'commits' && shownCount === 0 && <Text color={COLORS.muted}>{empty}</Text>}
         {view.scope !== 'commits' && (
           <Box flexDirection="column">{files.map(file => fileBlock(file, view.scope === 'branch' ? 'b:' : '', view.scope === 'uncommitted'))}</Box>

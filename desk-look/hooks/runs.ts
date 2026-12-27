@@ -92,6 +92,24 @@ export function agentOf(output: unknown): AgentSummary | null {
 
 export const isAgentTool = (tool: string) => tool === 'Agent' || tool === 'Task'
 
+// 웹 페이지 읽기는 web-fetch 에이전트가 맡지만, 엔진(2.1.353)은 에이전트 행 대신 Fetch(주소) 도구 호출 하나로 보인다.
+// 여기서도 WebFetch 호출로 바꿔 두어 카드 없이 다른 도구와 한 줄로 접히게 한다. 주소는 지시문의 첫 주소.
+export const isFetchAgent = (tool: string, input: unknown) => isAgentTool(tool) && typeof input === 'object' && input !== null && (input as Record<string, unknown>).subagent_type === 'web-fetch'
+
+export function fetchInput(input: unknown): { url: string; prompt: string } {
+  const fields = (input ?? {}) as Record<string, unknown>
+  const prompt = textOf(fields.prompt) ?? ''
+  const url = /https?:\/\/[^\s<>"'`)\]]+/.exec(prompt)?.[0].replace(/[.,;:!?]+$/, '')
+  return { url: url ?? textOf(fields.description) ?? '', prompt }
+}
+
+export function shownCall(call: RunCall): RunCall {
+  if (isFetchAgent(call.tool, call.input)) return { ...call, tool: 'WebFetch', input: fetchInput(call.input), output: agentOf(call.output)?.text ?? call.output }
+  // 이미 바꾼 호출에 나중에 붙은 에이전트 결과.
+  const late = call.tool === 'WebFetch' ? agentOf(call.output) : null
+  return late ? { ...call, output: late.text ?? '' } : call
+}
+
 export const isPlanTool = (tool: string) => tool === 'ExitPlanMode'
 
 // ExitPlanMode 결과(엔진이 준 그대로, 저장해 둔 요약, JSON 글, 모델이 받은 결과 글 어느 것이든)에서 계획을 읽는다.
@@ -144,7 +162,7 @@ export function computeRuns(messages: ReadonlyArray<SessionMessage>): Runs {
       const output = outputOf(use.result ?? settled?.result ?? settled?.text)
       const isErrored = use.isError === true || settled?.isError === true
       const text = settled?.text ?? ''
-      const call: RunCall = {
+      const call = shownCall({
         tool_use_id: use.tool_use_id,
         tool: use.tool,
         input: clipInput(use.input),
@@ -152,8 +170,8 @@ export function computeRuns(messages: ReadonlyArray<SessionMessage>): Runs {
         isErrored,
         isInterrupted: isErrored && /interrupt/i.test(text),
         output,
-      }
-      const kind = kindOf(use.tool)
+      })
+      const kind = kindOf(call.tool)
       if (current !== null && (currentKind !== kind || kind === 'plan')) current = null
       if (current === null) {
         current = use.tool_use_id
@@ -221,7 +239,7 @@ export function patchCall(runs: Runs, id: string, patch: CallPatch): Runs | null
   const head = runs.firstOf[id]
   const calls = head === undefined ? undefined : runs.calls[head]
   if (head === undefined || !calls?.some(call => call.tool_use_id === id)) return null
-  return { firstOf: runs.firstOf, calls: { ...runs.calls, [head]: calls.map(call => (call.tool_use_id === id ? { ...call, ...patch } : call)) } }
+  return { firstOf: runs.firstOf, calls: { ...runs.calls, [head]: calls.map(call => (call.tool_use_id === id ? shownCall({ ...call, ...patch }) : call)) } }
 }
 
 // 도구 결과(엔진이 준 구조화 결과, 없으면 모델이 받은 글)로 끝난 호출의 상태를 만든다. computeRuns 와 같은 규칙.

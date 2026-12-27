@@ -271,6 +271,21 @@ export function parseInline(text: string, inLink = false): Inline[] {
   return out
 }
 
+// 엔진(2.1.335)이 답변에서 누를 수 있게 하는 파일 경로와 같은 규칙: 글에서는 / 가 든 경로(앞은 빈칸·괄호, 뒤는 빈칸·문장부호),
+// 백틱 안에서는 통째로 경로인 것. / 없는 이름(NOTES.md)은 백틱 안에서만 보고, 있는 파일인지는 부르는 쪽(fileHref)이 가린다.
+const PROSE_PATH = /(^|[\s(])(\/?[\w@.-]+(?:\/[\w@.-]+)+\.[A-Za-z]{1,8})(?::(\d+))?(?=[\s).,;:!?]|$)/g
+const CODE_PATH = /^(\/?[\w@.-]+(?:\/[\w@.-]+)*\.[A-Za-z]{1,8})(?::(\d+))?$/
+const CODE_NAME = /`([\w@.-]+\.[A-Za-z]{1,8})(?::\d+)?`/g
+
+// 백틱 안에 / 없이 적힌 파일 이름들. 있는 파일인지 미리 확인할 것.
+export const codeNames = (markdown: string): string[] => (markdown.includes('`') ? [...new Set([...markdown.matchAll(CODE_NAME)].map(match => match[1] ?? ''))] : [])
+
+// 엔진의 파일 보기를 여는 주소: 절대 경로와 #L줄(2.1.358 실측). 경로 글자는 조각마다 이스케이프한다.
+export function fileUrl(cwd: string, path: string, line?: string): string {
+  const full = path.startsWith('/') ? path : `${cwd.replace(/\/+$/, '')}/${path}`
+  return `file://${full.split('/').map(encodeURIComponent).join('/')}${line ? `#L${line}` : ''}`
+}
+
 // 엔진 Link 는 줄이 넘어가면 첫 줄에만 걸린다(2.1.302). 주소가 곧 글자인 링크는 한 줄에 들어가게
 // 가운데를 줄여 그린다: 줄바꿈은 단어 단위라 이 길이면 통째로 다음 줄로 넘어간다.
 const URL_LABEL = 40
@@ -372,7 +387,8 @@ export function splitFrontMatter(markdown: string): { fields: [string, string][]
 // document 는 파일 한 편을 읽는 패널용: 제목 단계를 색·밑줄로 나누고 front matter 를 흐린 머리로 접는다.
 // breaks 는 채팅 글(Slack)용: 한 줄 바꿈도 줄을 바꾼다. cards 는 좁은 패널용: 낱말이 잘릴 만큼 칸이 좁아지는 표를 행마다 카드로.
 // notes 는 document 에서만 쓴다.
-export type MarkdownOptions = { onCopy?: (source: string, press: UiPressArgument) => void; document?: boolean; breaks?: boolean; cards?: boolean; notes?: MarkdownNotes }
+// fileHref 는 글 속 파일 경로를 누르면 열 주소(null 이면 글자 그대로). 없으면 경로를 찾지 않는다.
+export type MarkdownOptions = { fileHref?: (path: string, line?: string) => string | null; onCopy?: (source: string, press: UiPressArgument) => void; document?: boolean; breaks?: boolean; cards?: boolean; notes?: MarkdownNotes }
 
 // 그려진 문서에 줄 댓글: 덩어리마다 왼쪽 여백(NOTE_GUTTER 칸)에 mark 를(고른 것이 아니면 포인터를 올린 동안만), 덩어리 바로 밑에 below 의 행들을 문서 폭으로 둔다.
 // lines 는 문서 원문의 줄 범위, width 는 문서가 실제로 받는 폭. below 가 있는 덩어리는 창 밖이어도 그린다(쓰던 입력칸이 사라지지 않게).
@@ -388,16 +404,41 @@ export function renderMarkdown(markdown: string, els: Els, colors: Palette, colu
   const { Box, Text, Code, Link, Button } = els
   const codePadding = colors.codeBg ? 1 : 0
 
-  const inline = (nodes: Inline[], key: string): (string | JSX.Element)[] =>
-    nodes.map((node, index) => {
+  const fileHref = options.fileHref
+  // 글 속 경로마다 Link 로 나눈다. 대부분의 글에는 경로가 없으니 / 가 없으면 그대로 둔다.
+  const withPaths = (text: string): string | (string | JSX.Element)[] => {
+    if (!fileHref || !text.includes('/')) return text
+    const out: (string | JSX.Element)[] = []
+    let from = 0
+    for (const match of text.matchAll(PROSE_PATH)) {
+      const [whole, before = '', path = '', line] = match
+      const href = fileHref(path, line)
+      if (href === null) continue
+      const at = match.index + before.length
+      if (at > from) out.push(text.slice(from, at))
+      from = match.index + whole.length
+      out.push(<Link href={href}>{text.slice(at, from)}</Link>)
+    }
+    if (from === 0) return text
+    if (from < text.length) out.push(text.slice(from))
+    return out
+  }
+  const codeHref = (text: string): string | null => {
+    const match = fileHref && CODE_PATH.exec(text)
+    return match ? fileHref(match[1] ?? '', match[2]) : null
+  }
+
+  const inline = (nodes: Inline[], key: string, inLink = false): (string | JSX.Element)[] =>
+    nodes.flatMap((node, index): string | JSX.Element | (string | JSX.Element)[] => {
       const k = `${key}.${index}`
       switch (node.kind) {
         case 'text':
-          return node.text
+          return inLink ? node.text : withPaths(node.text)
         case 'code': {
           // 백틱 안 주소도 누를 수 있게(엔진 Markdown 처럼).
           // 글자는 바탕이 있든 없든 code 색(테마 강조색). 본문색이면 회색 칩만 남아 화면 전체가 단색으로 보였다.
-          const text = isUrl(node.text) ? <Link href={node.text}>{urlLabel(node.text)}</Link> : node.text
+          const path = inLink ? null : codeHref(node.text)
+          const text = isUrl(node.text) ? <Link href={node.text}>{urlLabel(node.text)}</Link> : path !== null ? <Link href={path}>{node.text}</Link> : node.text
           return colors.codeBg ? (
             <Text color={colors.code} backgroundColor={colors.codeBg}>
               {' '}
@@ -408,15 +449,15 @@ export function renderMarkdown(markdown: string, els: Els, colors: Palette, colu
           )
         }
         case 'bold':
-          return <Text weight="semibold">{inline(node.children, k)}</Text>
+          return <Text weight="semibold">{inline(node.children, k, inLink)}</Text>
         case 'italic':
-          return <Text italic>{inline(node.children, k)}</Text>
+          return <Text italic>{inline(node.children, k, inLink)}</Text>
         case 'strike':
-          return <Text strikethrough>{inline(node.children, k)}</Text>
+          return <Text strikethrough>{inline(node.children, k, inLink)}</Text>
         case 'link':
           return (
             <Text color={colors.link} underline>
-              <Link href={node.href}>{linkLabel(node) ?? inline(node.children, k)}</Link>
+              <Link href={node.href}>{linkLabel(node) ?? inline(node.children, k, true)}</Link>
             </Text>
           )
       }

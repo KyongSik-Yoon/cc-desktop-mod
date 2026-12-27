@@ -1,4 +1,4 @@
-import type { ModelUsage, SessionUsage } from 'claude-code'
+import type { ModelUsage, SessionPromptCache, SessionUsage } from 'claude-code'
 
 import type { ContextCompaction, ContextPoint, TokenSplit, UsageBreakdown, UsageInfo } from '../types'
 import { T } from './i18n'
@@ -48,6 +48,18 @@ export function resetIn(resetsAt: string | null, now: number): string | null {
   return T.duration(days, hours, minutes)
 }
 
+function toCache(cache: SessionPromptCache, at: number): NonNullable<UsageInfo['cache']> {
+  const isWarm = cache.isWarm && cache.expiresAt !== undefined && cache.expiresAt > at
+  return { expiresAt: isWarm ? (cache.expiresAt ?? null) : null, ttl: cache.ttl, recache: cache.recacheTokens ?? null, missed: cache.lastMissCauses?.[0] ?? null }
+}
+
+// 캐시 한 줄: 언제 식는지는 시각으로 적는다. 남은 시간으로 적으면 쉬는 동안에도 패널을 계속 다시 그려야 한다.
+export function cacheLine(cache: NonNullable<UsageInfo['cache']>, tokens: (count: number) => string): string {
+  const recache = cache.recache === null ? null : tokens(cache.recache)
+  const missed = cache.missed === null ? null : T.cacheMissed(T.cacheCauses[cache.missed] ?? cache.missed.replace(/_/g, ' '))
+  return [cache.expiresAt === null ? T.cacheCold(recache) : T.cacheWarm(hhmm(cache.expiresAt), cache.ttl, recache), missed].filter(Boolean).join(' · ')
+}
+
 export function toUsage(raw: SessionUsage, at: number): UsageInfo {
   return {
     percent: raw.context.percent ?? null,
@@ -55,6 +67,7 @@ export function toUsage(raw: SessionUsage, at: number): UsageInfo {
     window: raw.context.window,
     limits: raw.rateLimits.map(limit => ({ kind: limit.kind, percentUsed: limit.percentUsed, resetsAt: limit.resetsAt ?? null })),
     costUsd: raw.cost?.usd ?? null,
+    ...(raw.promptCache ? { cache: toCache(raw.promptCache, at) } : {}),
     at,
   }
 }
