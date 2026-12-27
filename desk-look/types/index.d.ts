@@ -5,6 +5,11 @@ export type FileDiff = { path: string; added: number; removed: number; patch: st
 // ignored: 이 세션이 고친 저장소 안 파일 중 git 이 무시하는 것(절대 경로). git diff 에 안 잡혀 세션 기록으로 보인다.
 export type RepoInfo = { name: string; branch: string | null; isRepo: boolean; root?: string; ignored?: string[] }
 
+// /desk-diff 의 저장소 탭: 이 세션의 폴더(dir null)와 /add-dir 로 더한 저장소, 세션 폴더 바로 아래의 저장소들.
+export type RepoTab = { dir: string | null; name: string }
+// 고른 다른 저장소의 커밋 안 한 변경. 이 세션의 저장소는 repo·diff 에 따로 있다(아래턱이 늘 그것을 읽는다).
+export type OtherRepo = { info: RepoInfo; files: FileDiff[] }
+
 // 터미널 배경에서 계산한 데스크톱식 회색 면. omarchy 테마를 못 읽으면 null.
 export type Surface = { mode: 'light' | 'dark'; background: string; bubble: string; pane?: string; mine?: string }
 
@@ -39,7 +44,8 @@ export type CommentLine = { kind: ' ' | '+' | '-'; text: string; oldNo: number; 
 export type LineRef = Omit<CommentLine, 'text'>
 // patch: 패널 안 패치 하나의 키. scope: 모델에게 알릴 diff 범위(커밋 안 한 변경, 커밋 abc… 등).
 export type CommentDraft = { patch: string; path: string; scope: string; anchor: LineRef; end: LineRef }
-export type LineComment = { id: string; patch: string; path: string; scope: string; end: LineRef; lines: CommentLine[]; body: string }
+// repo: 이 세션의 저장소가 아닌 다른 저장소 탭에서 단 댓글이면 그 저장소 폴더(path 는 절대 경로).
+export type LineComment = { id: string; repo?: string; patch: string; path: string; scope: string; end: LineRef; lines: CommentLine[]; body: string }
 
 // 한 턴에 편집 도구로 바꾼 파일. 턴이 끝나면 소요 시간과 함께 카드로 남는다.
 export type TurnEdit = { path: string; added: number; removed: number }
@@ -71,7 +77,10 @@ export type AskState = { id: string; dir: string; questions: AskQuestion[]; step
 
 // stats: 진행 띠를 띄운 긴 턴의 요약(명령 수·실패·에이전트·할 일). 짧은 턴과 옛 카드는 없다.
 export type TurnStats = { commands: number; failed: number; agents: number; tasksDone: number; tasksTotal: number }
-export type TurnCard = { durationMs: number; files: TurnEdit[]; text?: string; stats?: TurnStats }
+// 대화와 함께 남기는 카드(이어 연 세션에 되돌린다). seq 는 몇 번째 카드인지, mark 는 답변 글의 지문(글은 대화 기록에서 찾는다).
+export type SavedCard = { seq: number; row?: string; durationMs: number; files: TurnEdit[]; stats?: TurnStats; mark: string }
+// row: 턴 끝 줄의 id(엔진 기록의 turn_duration 행).
+export type TurnCard = { row?: string; durationMs: number; files: TurnEdit[]; text?: string; stats?: TurnStats }
 
 // 진행 띠의 "지금" 줄: 메인 대화에서 도는 도구 호출, 도구가 끝나 모델이 응답을 쓰기 시작한 시각,
 // Bash 가 띄운 프로세스의 모습, 하는 중인 할 일마다 시작 시각, 이번 턴의 셈.
@@ -124,6 +133,9 @@ export type UsageInfo = {
   window: number
   limits: Array<{ kind: string; percentUsed: number; resetsAt: string | null }>
   costUsd: number | null
+  // 프롬프트 캐시(2.1.333 promptCache): 식는 시각(ms, 이미 식었으면 null), 유지 시간, 식으면 다시 쓸 토큰, 지난 빗나감의 까닭.
+  // 다시 올리기 전 atom 과 아직 요청이 없는 세션에는 없다.
+  cache?: { expiresAt: number | null; ttl: '5m' | '1h'; recache: number | null; missed: string | null }
   at: number
 }
 
@@ -216,13 +228,16 @@ export type AgentRecord = {
   toolUses: number
   activity?: string
   listed?: boolean
-  kind?: 'agent' | 'shell' | 'monitor'
+  kind?: 'agent' | 'shell' | 'monitor' | 'workflow' | 'mcp'
   command?: string
   outputFile?: string
   summary?: string
   // 사용자가 목록에서 뺀 끝난 작업. 기록은 남겨 엔진 목록을 다시 합쳐도 되살아나지 않는다.
   dismissed?: boolean
 }
+
+// 예약된 깨우기 하나(CronCreate·ScheduleWakeup·/loop). 턴이 끝날 때 엔진이 classic.Stop 으로 알려 준 것.
+export type ScheduledTask = { id: string; schedule: string; isRecurring: boolean; prompt: string }
 
 // 에이전트 상세: 처음 받은 지시(prompt)와 그 뒤의 답변 글·도구 묶음·사용자 메시지 차례.
 export type AgentItem = { kind: 'text'; text: string } | { kind: 'user'; text: string } | { kind: 'run'; id: string; calls: RunCall[] }
@@ -242,6 +257,10 @@ declare module 'claude-code' {
       diff: FileDiff[]
       repo: RepoInfo | null
       surface: Surface | null
+      linkRoot: string | null
+      repoTabs: RepoTab[]
+      repoPick: string | null
+      otherRepo: OtherRepo | null
       // 호출 id 마다 그 행이 읽는 묶음 몫(RunRow). 대화 전체를 한 값에 두면 쓸 때마다 화면의 모든 행이 통째로 다시 읽었다.
       runRow: StateFamily<RunRow | null>
       // 이 세션이 성공한 편집을 파일별로(diff 패널의 저장소 밖 파일, git 이 무시하는 파일).
@@ -257,6 +276,8 @@ declare module 'claude-code' {
       herdrRemote: boolean
       pendingEdits: TurnEdit[]
       turnCards: TurnCard[]
+      scheduled: ScheduledTask[]
+      savedCards: StateFamily<SavedCard | null>
       sessions: SessionEntry[]
       // 세션 패널 검색어.
       sessionQuery: string

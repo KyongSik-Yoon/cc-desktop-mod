@@ -74,7 +74,7 @@ Claude がターン中に書いた Markdown 文書は、ターンが終わると
 
 - `/desk-diff [ファイル|branch|commits]`: diff と行コメント
 - `/desk-activity`: このターンで動いたものを、時間バーと、Claude の説明・呼び出しの流れで表示
-- `/desk-tasks`: バックグラウンドのエージェント、シェル、モニター
+- `/desk-tasks`: バックグラウンドのエージェント、シェル、モニター、ワークフロー、予約
 - `/desk-pr`: 現在のブランチのプルリクエスト（GitHub、`gh`）またはマージリクエスト（GitLab、`glab`）とマージボタン
 - `/desk-preview [ファイル]`: Markdown プレビュー
 - `/desk-context`: コンテキストの内訳、キャッシュ、コスト、使用上限

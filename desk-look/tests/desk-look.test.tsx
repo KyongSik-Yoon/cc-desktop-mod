@@ -3,9 +3,9 @@ import { describe, expect, mock, test, type TestBody } from 'claude-code/testing
 
 import { setLang } from '../hooks/i18n'
 
-import { bubbleEdges, bubbleRows, cardFor, chinLabel, describeCalls, formatElapsed, spinnerDots, spinnerWord, lineChange, mergeEdit, diffStat, editHunk, patchOf, askAnswer, parseDiff, planRow, summarize, wrapText } from '../hooks/register'
-import { agentDetailOf, applyNotices, backgroundTaskOf, dismissAgents, exitStatusOf, mergeAgents, modelLabel, orderAgents, outputFileOf, parseNotices, stepTokens, tailOf } from '../hooks/agents'
-import { cellWidth, codeSource, columnWidths, inlineWidth, parseBlocks, parseInline, plainText, renderMarkdown, splitFrontMatter, noteLines } from '../hooks/markdown'
+import { answerMark, bubbleEdges, bubbleRows, cardFor, restoredCards, chinLabel, describeCalls, formatElapsed, spinnerDots, spinnerWord, lineChange, mergeEdit, diffStat, editHunk, patchOf, askAnswer, parseDiff, planRow, summarize, wrapText } from '../hooks/register'
+import { agentDetailOf, applyNotices, backgroundTaskOf, dismissAgents, exitStatusOf, mergeAgents, modelLabel, orderAgents, outputFileOf, parseNotices, scheduleLabel, stepTokens, syncBackground, tailOf } from '../hooks/agents'
+import { cellWidth, codeSource, columnWidths, inlineWidth, parseBlocks, parseInline, plainText, renderMarkdown, splitFrontMatter, noteLines, codeNames, fileUrl } from '../hooks/markdown'
 import { previewOf, previewPatchKey, sourcePatch } from '../hooks/preview'
 import { commentContext, isStale } from '../hooks/comments'
 import { previewHtml } from '../hooks/preview-html'
@@ -691,7 +691,7 @@ test('순수 함수', KO, async () => {
   expect(files[0]).toEqual({ path: 'src/x.ts', added: 2, removed: 1, patch: '@@ -1 +1,2 @@\n-old\n+new\n+more', isNew: false })
 })
 
-import { computeRuns, placeCall, rowsOf, runsFrom, withPredicted } from '../hooks/runs'
+import { computeRuns, patchCall, placeCall, rowsOf, runsFrom, settledPatch, withPredicted } from '../hooks/runs'
 import type { PredictedCall, RunCursor } from '../hooks/runs'
 import { gray256, mix, parseSurface } from '../hooks/theme'
 
@@ -3036,7 +3036,7 @@ test('말풍선 오른쪽 설정', { options: { bubbleSide: 'right', language: '
   await row.unmount()
 })
 
-import { barRuns, cacheShares, chartColumns, chartRows, chartTop, columnOf, compactionPoints, contextChipMode, hhmm, meterBar, meterLevel, resetIn, ring, showsChip, sparkline, toBreakdown, turnCosts } from '../hooks/usage'
+import { barRuns, cacheLine, cacheShares, chartColumns, chartRows, chartTop, columnOf, compactionPoints, contextChipMode, hhmm, meterBar, meterLevel, resetIn, ring, showsChip, sparkline, toBreakdown, toUsage, turnCosts } from '../hooks/usage'
 
 const USAGE = (percent: number) => ({
   startedAt: 0,
@@ -5283,7 +5283,7 @@ test('agent.spawn 없이 시작한 에이전트(포크된 스킬)도 활동이 �
 })
 
 // 미리보기 패널: 파일은 /repo 아래에 두고, 쓰기·편집은 files 에 남긴다.
-const docWorld = (on: On, files: Record<string, string>, run: typeof gitStub = gitStub, answer = '썼어요') => {
+const docWorld = (on: On, files: Record<string, string>, run: typeof gitStub = gitStub, answer = '썼어요', onOpen: (e: { placement?: string; focus?: boolean }) => void = () => undefined) => {
   const opened: { id: string; title?: string }[] = []
   on('process.run', run as never)
   on('clock.now', () => ({ value: 0 }))
@@ -5295,6 +5295,7 @@ const docWorld = (on: On, files: Record<string, string>, run: typeof gitStub = g
   on('fs.stat', ($, e) => ({ value: { kind: 'file', size: 1, mtimeMs: 0, isLink: false, realPath: (e as { path: string }).path } }) as never)
   on('ui.open', ($, e) => {
     opened.push({ id: e.id, title: (e as { title?: string }).title })
+    onOpen(e as never)
     return { value: { isPlaced: true } }
   })
   on('tool.call', ($, e) => {
@@ -7714,4 +7715,291 @@ test('질문 카드: 여러 개 고르기 제출 버튼은 일반 버튼에 0: �
     expect((btn?.props as { plain?: true } | undefined)?.plain).toBe(isPlain)
     await band.unmount()
   }
+})
+
+// 전체 화면·110칸 이상·git 저장소·VS Code 밖: 엔진이 답변의 파일 경로를 누르게 하는 조건(2.1.335).
+const WIDE = { columns: 150, rows: 50, isFullscreen: true }
+const linkWorld = (on: On, program?: string) => {
+  const stats: string[] = []
+  on('process.run', gitStub as never)
+  on('session.cwd', () => ({ value: '/repo' }))
+  on('env.get', ($, e) => ({ value: e.name === 'TERM_PROGRAM' ? program : undefined }) as never)
+  on('clock.now', () => ({ value: 0 }))
+  on('tool.call', () => ({ result: 'ok' }) as never)
+  on('fs.stat', ($, e) => {
+    stats.push(e.path)
+    if (e.path !== '/repo/NOTES.md') throw new Error('ENOENT')
+    return { value: { kind: 'file', size: 1, mtimeMs: 1 } } as never
+  })
+  return stats
+}
+const hrefs = (tree: unknown) => [...JSON.stringify(tree).matchAll(/"href":"([^"]+)"/g)].map(match => match[1])
+const PATHS_REPLY = '`src/app.ts:20`, `NOTES.md`, `node.js`, `npm test` 와 src/b.ts:7. (lib/c.ts) **a/d.ts** [src/e.ts](https://x.dev) https://y.dev/a/f.ts 그리고 and/or'
+
+test('답변 속 파일 경로: 엔진과 같은 글자만 파일 보기 링크가 되고, / 없는 이름은 있는 파일만', KO, async ($, on) => {
+  const stats = linkWorld(on)
+  await $.tool.call({ tool: 'Edit', file_path: '/repo/a.txt', old_string: 'a', new_string: 'b' } as never)
+  await wait(30)
+  const mount = (viewport: object) => $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'AssistantMessage', viewport: viewport as never, props: { text: PATHS_REPLY, isFirstOfReply: true } })
+  const reply = await mount(WIDE)
+  expect(hrefs(await reply.drawn())).toEqual(['file:///repo/src/app.ts#L20', 'file:///repo/NOTES.md', 'file:///repo/src/b.ts#L7', 'file:///repo/lib/c.ts', 'file:///repo/a/d.ts', 'https://x.dev', 'https://y.dev/a/f.ts'])
+  await reply.unmount()
+  // 다시 그려도 파일을 또 묻지 않는다
+  const again = await mount(WIDE)
+  expect(stats.filter(path => path === '/repo/NOTES.md' || path === '/repo/node.js')).toEqual(['/repo/NOTES.md', '/repo/node.js'])
+  await again.unmount()
+  // 전체 화면이 아니면 엔진처럼 글자 그대로
+  const main = await mount({ ...WIDE, isFullscreen: false })
+  expect(hrefs(await main.drawn())).toEqual(['https://x.dev', 'https://y.dev/a/f.ts'])
+  await main.unmount()
+})
+
+test('답변 속 파일 경로: VS Code 터미널에서는 링크로 바꾸지 않는다', KO, async ($, on) => {
+  linkWorld(on, 'vscode')
+  await $.tool.call({ tool: 'Edit', file_path: '/repo/a.txt', old_string: 'a', new_string: 'b' } as never)
+  await wait(30)
+  const reply = await $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'AssistantMessage', viewport: WIDE as never, props: { text: PATHS_REPLY, isFirstOfReply: true } })
+  expect(hrefs(await reply.drawn())).toEqual(['https://x.dev', 'https://y.dev/a/f.ts'])
+  await reply.unmount()
+})
+
+test('파일 주소: 빈칸·한글·# 은 이스케이프하고 절대 경로는 그대로', () => {
+  expect(fileUrl('/내 repo#1/', 'src/a.ts', '3')).toBe('file:///%EB%82%B4%20repo%231/src/a.ts#L3')
+  expect(fileUrl('/repo', '/etc/a.conf')).toBe('file:///etc/a.conf')
+  expect(codeNames('`a.ts` `src/b.ts` `a.ts:3` `npm test` c.ts')).toEqual(['a.ts'])
+})
+
+test('저장한 카드에 대화 기록의 답변을 되붙인다: 순서는 seq, 사라진 답변은 글 없이', () => {
+  const card = (seq: number, text: string) => ({ seq, durationMs: seq * 1000, files: [{ path: `/repo/${seq}.ts`, added: 1, removed: 0 }], mark: answerMark(text) })
+  const long = `앞 ${'가'.repeat(70_000)} 뒤`
+  const back = restoredCards([card(61, '나중'), card(2, '압축된 글'), card(60, long)], ['딴 글', ' 나중\n', long])
+  expect(back.map(item => [item.durationMs, item.text?.length])).toEqual([[2000, 0], [60_000, 50_000], [61_000, 2]])
+  expect(back[0]?.files).toEqual([{ path: '/repo/2.ts', added: 1, removed: 0 }])
+})
+
+test('이어 연 세션: 턴 끝 카드와 보내지 않은 댓글이 대화와 함께 남고, 카드 한 장은 답변 글 없이 작게 적힌다', KO, async ($, on) => {
+  const ANSWER = `고쳤어요. ${'설명 '.repeat(2000)}`.trim()
+  const kept: { key: string; id?: string; value: unknown; lasts?: string }[] = []
+  on('state.set', { plugin: 'desk-look' }, ($, e, next) => {
+    if (e.lasts === 'transcript') kept.push({ key: e.key, id: e.id, value: e.value, lasts: e.lasts })
+    return next(e)
+  })
+  on('process.run', gitStub as never)
+  on('clock.now', () => ({ value: 0 }))
+  on('tool.call', () => ({ result: 'ok' }) as never)
+  on('turn.complete', () => ({ text: ANSWER }) as never)
+  on('ui.render', { component: 'TurnDuration' }, ($, e) => {
+    const { Text } = $.ui.resolve(e)
+    return <Text>Baked for 3s</Text>
+  })
+  await $.tool.call({ tool: 'Edit', file_path: '/repo/a.txt', old_string: 'a', new_string: 'b\nc' } as never)
+  await $.turn.complete({ durationMs: 3000, reason: 'answer', answer: ANSWER, turnId: 't1' } as never)
+  await wait(30)
+  const cards = kept.filter(item => item.key === 'savedCards')
+  expect(cards.map(item => item.id)).toEqual(['0'])
+  expect(JSON.stringify(cards[0]?.value).length).toBeLessThan(400)
+  expect(cards[0]?.value).toMatchObject({ seq: 0, durationMs: 3000, files: [{ path: '/repo/a.txt', added: 2, removed: 1 }], mark: answerMark(ANSWER) })
+})
+
+test('미리보기 w: 전체 화면에서만 창 전체로 열고, 창 전체에서는 옆 패널로 돌아간다', KO, async ($, on) => {
+  const asks: { placement?: string; focus?: boolean }[] = []
+  const opened = docWorld(on, { '/repo/a.md': '# 문서\n\n글' }, gitStub, '', e => asks.push({ placement: e.placement, focus: e.focus }))
+  await $.command.run({ command: 'desk-preview', args: '/repo/a.md' } as never)
+  const mount = (placement: string, isFullscreen: boolean) =>
+    $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'Pane', requestId: 'desk-preview', viewport: { columns: 120, rows: 40, isFullscreen } as never, props: { title: 'a.md', isFocused: true, placement } as never })
+  const main = await mount('inline', false)
+  expect(opened.length).toBe(1)
+  expect(await main.find({ key: 'preview-full' })).toBeUndefined()
+  await main.unmount()
+  const dock = await mount('dock', true)
+  await dock.press({ key: 'preview-full' })
+  expect(asks.at(-1)).toEqual({ placement: 'full', focus: true })
+  await dock.unmount()
+  const full = await mount('full', true)
+  await full.press({ key: 'preview-full' })
+  expect(asks.at(-1)).toEqual({ placement: undefined, focus: true })
+  await full.unmount()
+})
+
+test('컨텍스트 패널의 캐시: 식는 시각과 다시 쓸 토큰, 식었으면 식음과 까닭', KO, async ($, on) => {
+  setLang('ko')
+  const at = new Date(2026, 0, 1, 22, 54).getTime()
+  const usage = (promptCache: object | undefined) => ({ ...USAGE(20), promptCache }) as never
+  const line = (promptCache: object) => cacheLine(toUsage(usage(promptCache), at).cache as never, count => `${count / 1000}k`)
+  expect(toUsage(usage(undefined), at).cache).toBeUndefined()
+  expect(line({ isWarm: true, expiresAt: at + 3_600_000, ttl: '1h', recacheTokens: 30_000 })).toBe('23:54 까지 유지(1시간) · 식으면 30k 다시 씀')
+  // 읽은 때 이미 지난 시각이면 식은 것이다
+  expect(line({ isWarm: true, expiresAt: at - 1, ttl: '5m', recacheTokens: 30_000, lastMissCauses: ['model_changed'] })).toBe('식음 · 다음 메시지에서 30k 다시 씀 · 지난 빗나감: 모델 바뀜')
+  expect(line({ isWarm: false, ttl: '5m', lastMissCauses: ['betas_changed'] })).toBe('식음 · 지난 빗나감: betas changed')
+  on('clock.now', () => ({ value: at }))
+  on('session.usage', () => ({ value: usage({ isWarm: true, expiresAt: at + 300_000, ttl: '5m', recacheTokens: 12_300 }) }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  await $.command.run({ command: 'desk-context', args: '' } as never)
+  const pane = await $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'Pane', requestId: 'desk-context', viewport: VIEWPORT, props: { title: '컨텍스트', isFocused: true } as never })
+  expect(await pane.find({ type: 'Text', text: /^22:59 까지 유지\(5분\) · 식으면 12\.3k 다시 씀$/ })).toBeDefined()
+  await pane.unmount()
+})
+
+test('도는 워크플로·MCP 작업은 Stop 의 목록으로 넣고 끝낸다: 셸·에이전트는 건드리지 않는다', KO, () => {
+  setLang('ko')
+  const shell = { b1: { id: 'b1', kind: 'shell', description: '빌드', type: 'shell', status: 'running', toolUses: 0, startedAt: 0 } } as const
+  const tasks = [
+    { id: 'b1', type: 'shell', description: '빌드' },
+    { id: 'w1', type: 'workflow', description: '', name: 'review-changes' },
+    { id: 'k1', type: 'MCP task', description: '내보내기\n둘째 줄', server: 'figma', tool: 'export' },
+  ]
+  const first = syncBackground(shell, tasks, 100)
+  expect(first.b1).toEqual(shell.b1)
+  expect(first.w1).toMatchObject({ kind: 'workflow', description: 'review-changes', status: 'running', startedAt: 100 })
+  expect(first.k1).toMatchObject({ kind: 'mcp', description: '내보내기', summary: 'figma · export' })
+  expect(JSON.stringify(syncBackground(first, tasks, 200))).toBe(JSON.stringify(first))
+  const last = syncBackground(first, [], 300)
+  expect([last.b1?.status, last.w1?.status, last.w1?.endedAt, last.k1?.status]).toEqual(['running', 'completed', 300, 'completed'])
+  expect([scheduleLabel('54 22 27 12 *', false), scheduleLabel('*/5 * * * *', true), scheduleLabel('7 * * * *', true), scheduleLabel('5 9 * * *', true), scheduleLabel('0 9 * * 1-5', true)]).toEqual(['한 번 · 12/27 22:54', '5분마다', '매시 07분', '매일 09:05', '0 9 * * 1-5'])
+})
+
+test('백그라운드 작업 패널: 예약이 묶음으로 나오고 두 번 눌러 지운다. 쉬는 동안 시계를 돌리지 않는다', KO, async ($, on) => {
+  const deleted: unknown[] = []
+  let ticks = 0
+  on('process.run', gitStub as never)
+  on('clock.now', () => ({ value: 1000 }))
+  on('clock.every', ($, e, next) => {
+    if (e.ms === 1000) ticks++
+    return next(e)
+  })
+  on('agent.list', () => ({ value: [] }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('tool.call', ($, e) => {
+    if (String(e.tool) === 'CronDelete') deleted.push((e as unknown as { id: string }).id)
+    return { result: 'ok' } as never
+  })
+  on('classic.Stop', () => ({}))
+  const stop = (session_crons: object[]) => $.classic.Stop({ hook_event_name: 'Stop', stop_hook_active: false, session_id: 's', transcript_path: '', cwd: '/repo', background_tasks: [], session_crons } as never)
+  await stop([{ id: 'c1', schedule: '*/5 * * * *', recurring: true, prompt: '빌드 확인' }])
+  await wait(30)
+  const pane = await $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'Pane', requestId: 'desk-tasks', viewport: VIEWPORT, props: { title: '작업', isFocused: true, bodyColumns: 60 } as never })
+  expect(await pane.find({ type: 'Text', text: '예약' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: '빌드 확인' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: '◷ 5분마다' })).toBeDefined()
+  await pane.press({ key: 'unschedule-c1' })
+  await wait(10)
+  expect(deleted).toEqual([])
+  await pane.press({ key: 'unschedule-c1' })
+  await wait(20)
+  expect(deleted).toEqual(['c1'])
+  expect(await pane.find({ type: 'Text', text: '빌드 확인' })).toBeUndefined()
+  expect(ticks).toBe(0)
+  await pane.unmount()
+})
+
+test('web-fetch 에이전트는 카드 대신 페이지 읽기 한 줄로: 다른 도구와 함께 접히고 펼치면 답이 보인다', KO, async $ => {
+  const input = { subagent_type: 'web-fetch', description: '제목 읽기', prompt: 'Read https://example.com/a. Report the title.' }
+  const result = { status: 'completed', agentId: 'a1', agentType: 'web-fetch', content: [{ type: 'text', text: 'Example Domain' }] }
+  const use = (id: string, tool: string, given: object) => ({ tool_use_id: id, tool, input: given })
+  const runs = computeRuns([
+    { role: 'assistant', text: '', toolUses: [use('f1', 'Agent', input), use('b1', 'Bash', { command: 'ls' }), use('x1', 'Agent', { subagent_type: 'Explore', description: '찾기', prompt: 'https://a.b' })] },
+    { role: 'user', text: '', toolUses: [], toolResults: [{ tool_use_id: 'f1', text: 'x', isError: false, result }] },
+  ] as never)
+  expect(runs.firstOf).toEqual({ f1: 'f1', b1: 'f1', x1: 'x1' })
+  expect(runs.calls.f1?.[0]).toMatchObject({ tool: 'WebFetch', input: { url: 'https://example.com/a' }, output: 'Example Domain', isRunning: false })
+  expect(describeCalls(runs.calls.f1 ?? [])).toBe('Fetched a page, ran a command')
+  // 턴 도중: 이름만 알던 호출에 입력, 그다음 결과가 따로 붙는다
+  const early = { firstOf: { f1: 'f1' }, calls: { f1: [{ tool_use_id: 'f1', tool: 'Agent', input: {}, isRunning: true, isErrored: false, isInterrupted: false }] } }
+  const named = patchCall(early, 'f1', { input })
+  expect(named?.calls.f1?.[0]).toMatchObject({ tool: 'WebFetch', isRunning: true })
+  expect(patchCall(named ?? early, 'f1', settledPatch(result, '', false))?.calls.f1?.[0]?.output).toBe('Example Domain')
+  const row = await $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'ToolUse', requestId: 'f1', viewport: VIEWPORT, props: { tool_use_id: 'f1', tool: 'Agent', input, output: result, isRunning: false, isErrored: false, isInterrupted: false } as never })
+  expect(await row.find({ type: 'Text', text: 'https://example.com/a' })).toBeDefined()
+  expect(await row.find({ type: 'Text', text: 'web-fetch' })).toBeUndefined()
+  await row.press({ key: 'row-f1' })
+  expect(await row.find({ type: 'Text', text: 'Example Domain' })).toBeDefined()
+  await row.unmount()
+})
+
+test('턴 끝 카드는 끝 줄의 id 로 짝짓는다: 길이가 비슷한 턴이 섞이지 않는다', () => {
+  const card = (row: string | undefined, durationMs: number, text: string) => ({ ...(row ? { row } : {}), durationMs, files: [], text })
+  const cards = [card('r1', 3000, '첫'), card('r2', 3200, '둘'), card(undefined, 9000, '옛')]
+  expect(cardFor(cards, 3200, 'r1')?.text).toBe('첫')
+  // 엔진 줄의 시간이 달라도 id 가 같으면 제 카드
+  expect(cardFor(cards, 99_000, 'r2')?.text).toBe('둘')
+  expect(cardFor(cards, 3100, 'r9')).toBeUndefined()
+  expect(cardFor(cards, 9400, 'r9')?.text).toBe('옛')
+})
+
+// 저장소 둘: 세션의 /repo 와 /add-dir 로 더한 /other. git 은 cwd 로 어느 저장소인지 가린다.
+const OTHER_PATCH = DIFF_PATCH.replaceAll('a.txt', 'z.txt')
+const twoRepos = (on: On, isMainRepo = true) => {
+  const ran: string[] = []
+  on('process.run', ($, e) => {
+    const dir = (e as { init?: { cwd?: string } }).init?.cwd ?? '/repo'
+    ran.push(`${dir} ${e.argv.slice(1).join(' ')}`)
+    if (dir === '/repo' && !isMainRepo) return { value: { exitCode: 128, stdout: '', stderr: 'not a git repository', isStdoutTruncated: false, isStderrTruncated: false } }
+    const answered = gitStub($, { argv: [...e.argv] }) as { value: { stdout: string } }
+    if (dir.startsWith('/repo/sub')) answered.value.stdout = answered.value.stdout.replaceAll('/repo\n', `${dir}\n`)
+    if (dir === '/other') answered.value.stdout = answered.value.stdout.replaceAll('/repo\n', '/other\n').replace(DIFF_PATCH, OTHER_PATCH)
+    return answered as never
+  })
+  on('session.cwd', () => ({ value: '/repo' }))
+  on('clock.now', () => ({ value: 0 }))
+  on('tool.call', () => ({ result: 'ok' }) as never)
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  return ran
+}
+const diffPane = ($: Parameters<TestBody>[0]) => $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'Pane', requestId: 'desk-diff', viewport: VIEWPORT, props: { title: '변경 사항', isFocused: true } as never })
+const rulesOf = (paths: string[]) => ({ value: { value: { rules: [], directories: paths.map(path => ({ path, source: 'session' })) }, version: 1 } }) as never
+
+test('/desk-diff 저장소 탭: /add-dir 저장소를 눌러 바꾸고, 그 저장소의 git 은 고른 뒤에만 돈다', KO, async ($, on) => {
+  const ran = twoRepos(on)
+  on('state.get', { plugin: 'engine', key: 'rules' }, () => rulesOf(['/other']))
+  await $.tool.call({ tool: 'Edit', file_path: '/repo/a.txt', old_string: 'a', new_string: 'b' } as never)
+  await wait(30)
+  await $.command.run({ command: 'desk-diff', args: '' } as never)
+  const pane = await diffPane($)
+  expect(await pane.find({ key: 'repo-' })).toBeDefined()
+  expect(await pane.find({ key: 'fold-a.txt' })).toBeDefined()
+  expect(ran.filter(line => line.startsWith('/other') && line.includes(' diff '))).toEqual([])
+  await pane.press({ key: 'repo-/other' })
+  await wait(50)
+  expect(await pane.find({ key: 'fold-z.txt' })).toBeDefined()
+  expect(await pane.find({ key: 'fold-a.txt' })).toBeUndefined()
+  // 되돌리기도 그 저장소에서
+  await pane.press({ key: 'revert-z.txt' })
+  await wait(10)
+  await pane.press({ key: 'revert-z.txt' })
+  await wait(30)
+  expect(ran.some(line => line === '/other restore --source=HEAD --staged --worktree -- z.txt')).toBe(true)
+  await pane.press({ key: 'repo-' })
+  await wait(50)
+  expect(await pane.find({ key: 'fold-a.txt' })).toBeDefined()
+  await pane.unmount()
+})
+
+test('/desk-diff 저장소 하나: 탭 줄이 없고, 여는 데 저장소를 찾는 git 을 더 띄우지 않는다', KO, async ($, on) => {
+  const ran = twoRepos(on)
+  on('state.get', { plugin: 'engine', key: 'rules' }, () => rulesOf([]))
+  await $.tool.call({ tool: 'Edit', file_path: '/repo/a.txt', old_string: 'a', new_string: 'b' } as never)
+  await wait(30)
+  ran.length = 0
+  await $.command.run({ command: 'desk-diff', args: '' } as never)
+  expect(ran.filter(line => line === '/repo rev-parse --show-toplevel')).toEqual([])
+  expect(ran.filter(line => line.includes('rev-parse')).length).toBe(1)
+  const pane = await diffPane($)
+  expect(await pane.find({ key: 'repo-' })).toBeUndefined()
+  await pane.unmount()
+})
+
+test('/desk-diff 저장소 여럿이 든 폴더: 바로 아래 저장소들을 탭으로, 첫 저장소부터 보인다', KO, async ($, on) => {
+  twoRepos(on, false)
+  on('state.get', { plugin: 'engine', key: 'rules' }, () => rulesOf([]))
+  on('fs.list', ($, e) => ({ value: e.path === '/repo' ? ['subA', 'docs', 'subB', '.git-x'].map(name => ({ name, kind: 'dir' })) : [] }) as never)
+  on('fs.exists', ($, e) => ({ value: /sub[AB]\/\.git$/.test(e.path) }))
+  await $.tool.call({ tool: 'Bash', command: 'ls' } as never)
+  await wait(30)
+  await $.command.run({ command: 'desk-diff', args: '' } as never)
+  const pane = await diffPane($)
+  expect(await pane.find({ key: 'repo-/repo/subB' })).toBeDefined()
+  expect(await pane.find({ key: 'repo-/repo/docs' })).toBeUndefined()
+  expect((await pane.find({ key: 'repo-/repo/subA' }))?.text).toBe('▣ subA')
+  expect(await pane.find({ key: 'fold-a.txt' })).toBeDefined()
+  await pane.unmount()
 })

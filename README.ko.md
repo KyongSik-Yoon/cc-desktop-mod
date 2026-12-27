@@ -74,7 +74,7 @@ Claude 가 한 턴에 쓴 마크다운 문서는 턴이 끝나면 미리보기 �
 
 - `/desk-diff [파일|branch|commits]`: diff 와 줄 댓글
 - `/desk-activity`: 이번 턴에 돈 일을 시간 막대와 Claude 의 설명 글·호출 흐름으로
-- `/desk-tasks`: 백그라운드 에이전트·셸·모니터
+- `/desk-tasks`: 백그라운드 에이전트·셸·모니터·워크플로와 예약
 - `/desk-pr`: 지금 브랜치의 PR(GitHub, `gh`)·MR(GitLab, `glab`)과 머지 버튼
 - `/desk-preview [파일]`: 마크다운 미리보기
 - `/desk-context`: 컨텍스트 내역, 캐시, 비용, 사용 한도

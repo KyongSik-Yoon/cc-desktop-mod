@@ -88,6 +88,57 @@ export function mergeAgents(records: Readonly<Record<string, AgentRecord>>, list
   return next
 }
 
+// 에이전트가 아닌 작업(셸·모니터·워크플로·MCP 작업): 대화 대신 상태와 출력을 보인다.
+export const isProcess = (task: Pick<AgentRecord, 'kind'>) => task.kind !== undefined && task.kind !== 'agent'
+
+// 턴이 끝날 때 엔진이 알려 주는 도는 작업(classic.Stop 의 background_tasks) 가운데 도구 결과로는 알 수 없는 워크플로와
+// MCP 작업을 기록에 넣는다. 에이전트·셸·모니터는 이미 제 길로 들어온다. 지난번에 있던 것이 빠졌으면 끝난 것이다.
+type StopTask = { id: string; type: string; description: string; name?: string; server?: string; tool?: string }
+const STOP_KINDS: Record<string, 'workflow' | 'mcp'> = { workflow: 'workflow', 'mcp task': 'mcp' }
+
+export function syncBackground(records: Readonly<Record<string, AgentRecord>>, list: ReadonlyArray<StopTask>, now: number): Record<string, AgentRecord> {
+  const next = { ...records }
+  const present = new Set<string>()
+  for (const task of list) {
+    const kind = STOP_KINDS[task.type.toLowerCase()]
+    if (!kind) continue
+    present.add(task.id)
+    const source = kind === 'mcp' ? [task.server, task.tool].filter(Boolean).join(' · ') : (task.name ?? '')
+    const old = next[task.id]
+    next[task.id] = {
+      startedAt: now,
+      ...old,
+      id: task.id,
+      kind,
+      type: kind,
+      toolUses: 0,
+      description: (task.description.split('\n')[0] ?? '') || source || kind,
+      ...(source ? { summary: source } : {}),
+      status: 'running',
+      endedAt: undefined,
+    }
+  }
+  for (const task of Object.values(next)) {
+    if ((task.kind === 'workflow' || task.kind === 'mcp') && isLive(task.status) && !present.has(task.id)) next[task.id] = { ...task, status: 'completed', endedAt: now }
+  }
+  return next
+}
+
+// 예약의 때를 사람 말로. 모르는 cron 식은 그대로 보인다. 다음까지 남은 시간은 적지 않는다: 적으면 쉬는 동안 계속 다시 그려야 한다.
+export function scheduleLabel(schedule: string, isRecurring: boolean): string {
+  const [minute = '', hour = '', day = '', month = '', weekday = '', ...more] = schedule.trim().split(/\s+/)
+  const isNumber = (field: string) => /^\d+$/.test(field)
+  const two = (field: string) => field.padStart(2, '0')
+  if (more.length > 0 || weekday === '') return schedule
+  const clock = `${two(hour)}:${two(minute)}`
+  const isAnyDay = day === '*' && month === '*' && weekday === '*'
+  if (!isRecurring) return isNumber(minute) && isNumber(hour) ? T.onceAt(isNumber(day) && isNumber(month) ? `${month}/${day} ${clock}` : clock) : schedule
+  if (!isAnyDay) return schedule
+  const step = /^\*\/(\d+)$/.exec(minute)?.[1]
+  if (hour === '*') return step ? T.everyMinutes(Number(step)) : minute === '*' ? T.everyMinutes(1) : isNumber(minute) ? T.hourlyAt(two(minute)) : schedule
+  return isNumber(minute) && isNumber(hour) ? T.dailyAt(clock) : schedule
+}
+
 // 목록 순서: 도는 것 먼저, 그 안에서는 늦게 시작한 것이 위. 목록에서 뺀 끝난 작업은 보이지 않는다.
 export function orderAgents(records: Readonly<Record<string, AgentRecord>>): { live: AgentRecord[]; done: AgentRecord[] } {
   const all = Object.values(records).sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0))

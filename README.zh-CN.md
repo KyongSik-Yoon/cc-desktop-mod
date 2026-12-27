@@ -74,7 +74,7 @@ Claude 在一轮中写的 Markdown 文档，会在这一轮结束时自动在预
 
 - `/desk-diff [文件|branch|commits]`：diff，可添加行评论
 - `/desk-activity`：这一轮运行了什么，以时间条以及 Claude 的说明和调用流程显示
-- `/desk-tasks`：后台代理、shell 和监视器
+- `/desk-tasks`：后台代理、shell、监视器、工作流和定时任务
 - `/desk-pr`：当前分支的拉取请求（GitHub，`gh`）或合并请求（GitLab，`glab`），带合并按钮
 - `/desk-preview [文件]`：Markdown 预览
 - `/desk-context`：上下文明细、缓存、费用和用量上限
