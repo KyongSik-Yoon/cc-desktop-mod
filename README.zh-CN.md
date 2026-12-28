@@ -143,7 +143,7 @@ claude plugin marketplace add ~/dev/git-repo/cc-desktop-mod
 ## 第三方
 
 - `desk-look/hooks/vendor/lovely-mermaid.js`：[lovely-mermaid](https://github.com/xl0/lovely-mermaid) 的打包文件，Apache-2.0（`LICENSE.lovely-mermaid`），同时复制到 `desk-asana/hooks/shared/vendor/` 和 `desk-slack/hooks/shared/vendor/`
-- `desk-look/hooks/vendor/marked.js`：[marked](https://github.com/markedjs/marked) 18.2.0 的块级词法分析器，由 TypeScript 源码不经压缩打包而成，采用 MIT 许可并附原版 Markdown 的 BSD 声明（`LICENSE.marked`），用于把 Markdown 拆分为块，同时复制到 `desk-asana/hooks/shared/vendor/` 和 `desk-slack/hooks/shared/vendor/`
+- `desk-look/hooks/vendor/marked.js`：[marked](https://github.com/markedjs/marked) 18.2.0 的词法分析器，由 TypeScript 源码不经压缩打包而成，采用 MIT 许可并附原版 Markdown 的 BSD 声明（`LICENSE.marked`），用于读取 Markdown，同时复制到 `desk-asana/hooks/shared/vendor/` 和 `desk-slack/hooks/shared/vendor/`
 
 ## 许可证
 

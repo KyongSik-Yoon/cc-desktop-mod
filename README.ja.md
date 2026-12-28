@@ -143,7 +143,7 @@ claude plugin marketplace add ~/dev/git-repo/cc-desktop-mod
 ## サードパーティー
 
 - `desk-look/hooks/vendor/lovely-mermaid.js`: [lovely-mermaid](https://github.com/xl0/lovely-mermaid) をまとめたファイル、Apache-2.0（`LICENSE.lovely-mermaid`）。`desk-asana/hooks/shared/vendor/` と `desk-slack/hooks/shared/vendor/` にもコピーがあります
-- `desk-look/hooks/vendor/marked.js`: [marked](https://github.com/markedjs/marked) 18.2.0 のブロックレクサーを、TypeScript のソースから圧縮せずにまとめたファイル。MIT で、元の Markdown の BSD 表記を含みます（`LICENSE.marked`）。Markdown をブロックに分けるために使います。`desk-asana/hooks/shared/vendor/` と `desk-slack/hooks/shared/vendor/` にもコピーがあります
+- `desk-look/hooks/vendor/marked.js`: [marked](https://github.com/markedjs/marked) 18.2.0 のレクサーを、TypeScript のソースから圧縮せずにまとめたファイル。MIT で、元の Markdown の BSD 表記を含みます（`LICENSE.marked`）。Markdown を読むために使います。`desk-asana/hooks/shared/vendor/` と `desk-slack/hooks/shared/vendor/` にもコピーがあります
 
 ## ライセンス
 

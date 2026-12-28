@@ -1,10 +1,11 @@
 import type { On, RenderSurface } from 'claude-code'
 import { describe, expect, mock, test, type TestBody } from 'claude-code/testing'
 
+import type { SavedCard } from '../types'
 import { setLang } from '../hooks/i18n'
 
 import { answerMark, bubbleEdges, bubbleRows, cardFor, restoredCards, chinLabel, describeCalls, formatElapsed, spinnerDots, spinnerWord, lineChange, mergeEdit, diffStat, editHunk, patchOf, askAnswer, parseDiff, planRow, summarize, wrapText } from '../hooks/register'
-import { agentDetailOf, applyNotices, backgroundTaskOf, dismissAgents, exitStatusOf, mergeAgents, modelLabel, orderAgents, outputFileOf, parseNotices, scheduleLabel, stepTokens, syncBackground, tailOf } from '../hooks/agents'
+import { agentDetailOf, applyNotices, backgroundTaskOf, dismissAgents, earlierAgents, exitStatusOf, mergeAgents, modelLabel, orderAgents, outputFileOf, parseNotices, scheduleLabel, stepTokens, syncBackground, tailOf } from '../hooks/agents'
 import { cellWidth, codeSource, columnWidths, inlineWidth, parseBlocks, parseInline, plainText, renderMarkdown, splitFrontMatter, noteLines, codeNames, fileUrl } from '../hooks/markdown'
 import { previewOf, previewPatchKey, sourcePatch } from '../hooks/preview'
 import { commentContext, isStale } from '../hooks/comments'
@@ -80,7 +81,7 @@ describe('응답 렌더링', () => {
     expect(drawn).not.toContain('"hover":{"display":"flex"}')
     expect(drawn).not.toContain('"position":"absolute","top":0,"right":2')
     expect(drawn).toContain('"flexDirection":"row","alignItems":"flex-start"')
-    const widths = [...drawn.matchAll(/"alignSelf":"flex-start","width":(\d+)/g)].map(match => Number(match[1]))
+    const widths = [...drawn.matchAll(/"alignSelf":"flex-start"[^}]*"width":(\d+)/g)].map(match => Number(match[1]))
     expect(widths.length).toBeGreaterThan(0)
     for (const width of widths) expect(width).toBeGreaterThanOrEqual(24)
     for (const width of widths) expect(width).toBeLessThanOrEqual(VIEWPORT.columns - 8)
@@ -89,7 +90,7 @@ describe('응답 렌더링', () => {
     await reply.press({ key: copyKey ?? '' })
     expect(copied.length).toBe(1)
     expect(REPLY).toContain(copied[0] ?? '∅')
-    expect(await reply.find({ type: 'Text', text: '•' })).toBeDefined()
+    expect(await reply.find({ type: 'Text', text: '• ' })).toBeDefined()
     await reply.unmount()
   })
 
@@ -108,7 +109,7 @@ describe('응답 렌더링', () => {
     await block.unmount()
   })
 
-  test('백틱 안 URL 은 코드 모양 그대로 링크로, 긴 주소는 줄여서', KO, async $ => {
+  test('백틱 안 URL 은 코드 모양 그대로 링크로, 긴 주소도 줄이지 않고', KO, async $ => {
     const long = 'https://example.com/docs/plugins/very/long/path/to/the/page?tab=api&lang=ko'
     const reply = await $.ui.mount({
       plugin: 'desk-look',
@@ -119,8 +120,8 @@ describe('응답 렌더링', () => {
     })
     const drawn = JSON.stringify(await reply.drawn())
     expect(drawn).toContain('"href":"https://example.com/a/b"},"children":["https://example.com/a/b"]')
-    // 줄이 넘어가면 엔진 Link 는 첫 줄에만 걸리므로 긴 주소는 한 줄에 드는 문구로, href 는 그대로
-    expect(drawn.split(`"href":"${long}"},"children":["example.com/docs/plugins…tab=api&lang=ko"]`).length).toBe(3)
+    // 줄이 넘어간 링크도 엔진이 모든 줄에 건다(2.1.358): 긴 주소도 엔진처럼 그대로 보여, 드래그해 복사해도 온전하다
+    expect(drawn.split(`"href":"${long}"},"children":["${long}"]`).length).toBe(3)
     expect(drawn.match(/"href"/g)?.length).toBe(3)
     // 인라인 코드는 테마 강조색(claude). error 색은 오류처럼 보인다.
     expect(drawn).toContain('{"type":"Text","props":{"color":"claude"},"children":["npm run build"]}')
@@ -146,6 +147,53 @@ describe('응답 렌더링', () => {
     const long = renderMarkdown(`| # | 설명 |\n|---|---|\n| 1 | ${'긴 설명 '.repeat(20)} |\n| 2 | 짧음 |\n| 3 | 짧음 |`, els, colors, 40)
     expect(count(long, '─')).toBe(1)
     expect(count(long, '┈')).toBe(2)
+  })
+
+  test('한 줄에 드는 목록과 표의 행은 글 하나로 그린다: 굴릴 때마다 오가는 요소를 줄인다', () => {
+    type Node = { type: string; props: Record<string, unknown>; children?: unknown[] }
+    const els = { Box: 'Box', Text: 'Text', Code: 'Code', Link: 'Link', Button: 'Button' } as never
+    const colors = { text: 'text', muted: 'inactive', border: 'subtle', code: 'claude', link: 'suggestion', accent: 'claude' }
+    const kids = (node: unknown) => ((node as Node).children ?? (node as { props: { children?: unknown[] } }).props.children ?? []) as unknown[]
+    const words = (node: unknown): string => (typeof node === 'string' ? node : node && typeof node === 'object' ? kids(node).map(words).join('') : '')
+    const texts = (tree: unknown): string[] => ((tree as Node).type === 'Text' ? [words(tree)] : kids(tree).filter(kid => kid && typeof kid === 'object').flatMap(texts))
+    const boxes = (tree: unknown) => JSON.stringify(tree).match(/"type":"Box"/g)?.length ?? 0
+    const draw = (markdown: string, columns = 80) => renderMarkdown(markdown, els, colors, columns)
+    // 하위 목록까지 글 하나, 들여쓰기는 글머리 폭만큼
+    const list = draw('- 하나\n- 둘 `code`\n  - 안쪽\n\n3. 셋\n4. 넷')
+    expect(texts(list)).toEqual(['• 하나\n• 둘 code\n  ◦ 안쪽', '3. 셋\n4. 넷'])
+    expect(boxes(list)).toBe(1)
+    // 접히는 항목만 상자로(접힌 줄을 글머리 뒤에 맞춘다), 그 앞뒤는 글로 모은다
+    const long = '긴 항목 '.repeat(12).trim()
+    expect(texts(draw(`- a\n- b\n- ${long}\n- c`, 60))).toEqual(['• a\n• b', '•', long, '• c'])
+    // 폭이 확실하지 않은 글자(이모지)는 두 칸으로 넉넉히 세고, 제어 글자가 있으면 상자로
+    expect(texts(draw(`- ${'✅'.repeat(9)}`, 20)).length).toBe(1)
+    expect(texts(draw(`- ${'✔'.repeat(12)}`, 20)).length).toBe(2)
+    // 표: 행마다 글 한 줄, 정렬은 빈칸으로. 머리 줄·밑줄·행 셋에 상자는 테두리 하나
+    const table = draw('| 왼쪽 | 가운데 | 오른쪽 |\n|:--|:-:|--:|\n| 가 | 나 | 1 |\n| `a` | **bcd** | 1,234 |', 40)
+    const rows = texts(table)
+    expect(rows).toEqual([
+      ' 왼쪽         가운데           오른쪽 ',
+      '─'.repeat(38),
+      ' 가             나                  1 ',
+      ' a             bcd              1,234 ',
+    ])
+    for (const row of rows) expect(cellWidth(row)).toBe(38)
+    expect(boxes(table)).toBe(2)
+    // 폭이 갈리는 글자가 든 행만 칸마다 상자로
+    expect(boxes(draw('| a | b |\n|---|---|\n| ⚠️ | 1 |\n| x | 2 |', 40))).toBe(2 + 3)
+  })
+
+  test('덩어리 사이는 부모의 rowGap 으로 띄우고, 더 띄울 제목만 상자로 감싼다', () => {
+    const els = { Box: 'Box', Text: 'Text', Code: 'Code', Link: 'Link', Button: 'Button' } as never
+    const colors = { text: 'text', muted: 'inactive', border: 'subtle', code: 'claude', link: 'suggestion', accent: 'claude' }
+    const chat = renderMarkdown('글\n\n## 제목\n\n글', els, colors, 80, { marginTop: 1 })
+    expect(JSON.stringify(chat).match(/"rowGap":1/g)?.length).toBe(1)
+    expect(JSON.stringify(chat).match(/"type":"Box"/g)?.length).toBe(1)
+    expect(treeRows(chat, 80)).toBe(1 + 5)
+    // 문서는 제목 위를 두 줄 띄우고 H2 아래에 줄을 긋는다: 글, 빈 줄 둘, 제목, 줄, 빈 줄, 글
+    expect(treeRows(renderMarkdown('글\n\n## 제목\n\n글', els, colors, 80, { document: true }), 80)).toBe(7)
+    // 목록 항목 안의 코드 블록과 하위 목록은 글에 붙인다
+    expect(treeRows(renderMarkdown('- 글\n  ```\n  x\n  ```\n- 다음', els, colors, 80), 80)).toBe(1 + 3 + 1)
   })
 
   test('따옴표·괄호 안의 외톨이 \\ 는 엔진처럼 남긴다', KO, async $ => {
@@ -283,7 +331,7 @@ describe('응답 렌더링', () => {
       viewport: VIEWPORT,
       props: { text: '-\n- b', isFirstOfReply: true },
     })
-    expect(JSON.stringify(await empty.drawn())).toContain('"children":[" "]')
+    expect(JSON.stringify(await empty.drawn())).toContain('"children":["• "]},"\\n",')
     await empty.unmount()
   })
 
@@ -691,7 +739,7 @@ test('순수 함수', KO, async () => {
   expect(files[0]).toEqual({ path: 'src/x.ts', added: 2, removed: 1, patch: '@@ -1 +1,2 @@\n-old\n+new\n+more', isNew: false })
 })
 
-import { computeRuns, patchCall, placeCall, rowsOf, runsFrom, settledPatch, withPredicted } from '../hooks/runs'
+import { computeRuns, keepOutputs, patchCall, placeCall, rowsOf, settledPatch, withPredicted } from '../hooks/runs'
 import type { PredictedCall, RunCursor } from '../hooks/runs'
 import { gray256, mix, parseSurface } from '../hooks/theme'
 
@@ -779,24 +827,12 @@ describe('v3: 테마 면과 도구 묶음', () => {
     expect(planRow(['b', 'c'], state).kind).toBe('hide')
   })
 
-  test('행마다 나눈 묶음 몫으로도 같은 판정을 내린다', KO, async () => {
+  test('묶음을 행 몫으로 나눈다: 첫 호출만 묶음의 호출을 갖고, 나머지는 첫 호출 id 만', () => {
     const runCall = (id: string) => ({ tool_use_id: id, tool: 'Bash', input: {}, isRunning: false, isErrored: false, isInterrupted: false })
-    const state = { firstOf: { a: 'a', b: 'a', c: 'a', z: 'z' }, calls: { a: [runCall('a'), runCall('b'), runCall('c')], z: [runCall('z')] } }
-    const rows = rowsOf(state)
-    // 첫 호출만 묶음의 호출을 갖고, 나머지는 첫 호출 id 만 갖는다
-    expect(rows.get('a')?.calls?.length).toBe(3)
+    const rows = rowsOf({ firstOf: { a: 'a', b: 'a', z: 'z' }, calls: { a: [runCall('a'), runCall('b')], z: [runCall('z')] } })
+    expect(rows.get('a')?.calls?.map(call => call.tool_use_id)).toEqual(['a', 'b'])
     expect(rows.get('b')).toEqual({ first: 'a' })
-    // 행은 첫 호출의 몫과(그 묶음의 첫 호출이 다른 호출이면) 그 몫만 읽는다
-    const read = (ids: string[], withHead = false) => {
-      const own = rows.get(ids[0] ?? '') ?? null
-      const head = own && own.first !== ids[0] && (withHead || ids.includes(own.first)) ? (rows.get(own.first) ?? null) : null
-      return runsFrom([[ids[0] ?? '', own], ...(head && own ? [[own.first, head] as const] : [])])
-    }
-    for (const ids of [['a'], ['b'], ['z'], ['unknown'], ['a', 'b', 'c'], ['a', 'b'], ['b', 'c']]) {
-      expect(planRow(ids, read(ids))).toEqual(planRow(ids, state))
-    }
-    // 묶음 중간 호출의 행(백그라운드 작업 줄)은 첫 호출 몫까지 읽어 자기 호출을 찾는다
-    expect(Object.values(read(['b'], true).calls).flat().map(call => call.tool_use_id)).toContain('b')
+    expect(rows.get('z')?.calls?.length).toBe(1)
   })
 })
 
@@ -914,7 +950,7 @@ test('iTerm2 3.5 전체 화면: 모서리는 rgba, 썸네일은 PNG 바이트로
     $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'UserMessage', viewport: { ...VIEWPORT, isFullscreen }, props } as never)
   const full = await mount(true)
   let drawn = ''
-  for (let tries = 0; tries < 50 && !drawn.includes(png); tries++) {
+  for (let tries = 0; tries < 50 && !(drawn.includes(png) && drawn.includes('"rgba"')); tries++) {
     await wait(10)
     drawn = JSON.stringify(await full.drawn())
   }
@@ -963,7 +999,7 @@ test('herdr 원격 클라이언트가 붙은 동안만 말풍선을 그림 없�
     throw new Error('ENOENT')
   })
   // 엔진 테마가 omarchy 와 같은 dark 로 정해져 있으면 원격이어도 면은 칠한다(auto 면 원격일 때 면을 끈다: 아래 테스트)
-  on('config.list', () => ({ value: [{ key: 'theme', label: 'Theme', kind: 'choice', value: 'dark', provider: { kind: 'engine' }, isLocked: false }] as never }))
+  on('settings.read', () => ({ value: { theme: 'dark' } }) as never)
   on('fs.list', ($, e) => {
     const path = (e as { path?: string }).path
     if (path === '/tmp/claude-501') return { value: [{ name: '-repo', kind: 'dir', size: 0, mtimeMs: 1 }] } as never
@@ -1047,7 +1083,7 @@ test('바탕 면은 엔진 테마가 omarchy 와 엇갈리거나, auto 인데 he
     if (path === '/proc/net/unix') return { value: unixTable(bridge ? ['62751', '70001'] : ['62751']) } as never
     throw new Error('ENOENT')
   })
-  on('config.list', () => ({ value: [{ key: 'theme', label: 'Theme', kind: 'choice', value: theme, provider: { kind: 'engine' }, isLocked: false }] as never }))
+  on('settings.read', () => ({ value: { theme } }) as never)
   on('process.run', ($, e) => {
     const exitCode = e.argv[0] === 'pgrep' && !bridge ? 1 : 0
     return { value: { exitCode, stdout: e.argv[0] === 'id' ? '501\n' : '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
@@ -1108,7 +1144,7 @@ test('바탕 면이 바뀌면 열린 패널의 바탕도 다시 준다(포커스
     if (path.endsWith('colors.toml')) return { value: 'mode = "light"\nbackground = "#fafafa"\n' } as never
     throw new Error('ENOENT')
   })
-  on('config.list', () => ({ value: [{ key: 'theme', label: 'Theme', kind: 'choice', value: theme, provider: { kind: 'engine' }, isLocked: false }] as never }))
+  on('settings.read', () => ({ value: { theme } }) as never)
   on('ui.panes', () => ({ value: [{ id: 'desk-activity', title: '활동', isShown: true, isFocused: true, isPlaced: true }] as never }))
   on('ui.open', ($, e) => {
     opened.push({ ...(e as object) })
@@ -1259,7 +1295,7 @@ test('tmux 안 kitty: 썸네일과 모서리를 파일 이름 대신 바이트�
   // tmux 기본은 main screen 이다
   const bubble = await $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'UserMessage', viewport: { ...VIEWPORT, isFullscreen: false }, props } as never)
   let drawn = ''
-  for (let tries = 0; tries < 50 && !drawn.includes(png); tries++) {
+  for (let tries = 0; tries < 50 && !(drawn.includes(png) && drawn.includes('"rgba"')); tries++) {
     await wait(10)
     drawn = JSON.stringify(await bubble.drawn())
   }
@@ -3036,7 +3072,7 @@ test('말풍선 오른쪽 설정', { options: { bubbleSide: 'right', language: '
   await row.unmount()
 })
 
-import { barRuns, cacheLine, cacheShares, chartColumns, chartRows, chartTop, columnOf, compactionPoints, contextChipMode, hhmm, meterBar, meterLevel, resetIn, ring, showsChip, sparkline, toBreakdown, toUsage, turnCosts } from '../hooks/usage'
+import { barRuns, cacheLine, cacheShares, chartColumns, chartRows, chartTop, columnOf, compactionPoints, contextChipMode, dayTime, hhmm, meterBar, meterLevel, resetIn, ring, showsChip, sparkline, toBreakdown, toUsage, turnCosts } from '../hooks/usage'
 
 const USAGE = (percent: number) => ({
   startedAt: 0,
@@ -5121,6 +5157,7 @@ const NOTICE = (id: string, status: string) =>
   `<task-notification>\n<task-id>${id}</task-id>\n<tool-use-id>toolu_1</tool-use-id>\n<output-file>/tmp/t/${id}.output</output-file>\n<status>${status}</status>\n<summary>Background command "빌드 기다리기" ${status} (exit code 0)</summary>\n</task-notification>`
 
 test('백그라운드 셸·모니터 순수 함수: 결과에서 작업, 알림 읽기·반영, 출력 끝부분', KO, async () => {
+  setLang('ko')
   expect(backgroundTaskOf('Bash', { command: 'sleep 9', description: '빌드 기다리기' }, { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'b1' }, 100)).toMatchObject({ id: 'b1', kind: 'shell', description: '빌드 기다리기', command: 'sleep 9', status: 'running', startedAt: 100 })
   expect(backgroundTaskOf('Bash', { command: 'ls' }, { stdout: 'a', stderr: '', interrupted: false }, 100)).toBe(null)
   expect(backgroundTaskOf('Monitor', { description: '로그 감시', command: 'tail -f x', timeout_ms: 1000 }, { taskId: 'm1', timeoutMs: 1000 }, 5)).toMatchObject({ id: 'm1', kind: 'monitor', description: '로그 감시' })
@@ -6233,8 +6270,8 @@ describe('데스크톱 모양 diff', () => {
     }
   })
 
-  test('어두운 테마: 패널 바탕은 말풍선보다 옅은 회색, tmux 안(256색)에서는 팔레트 회색', KO, async ($, on) => {
-    let tmux: string | undefined
+  // 환경 변수는 세션 동안 바뀌지 않으니(한 번만 읽는다) tmux 안팎은 따로 본다.
+  const darkPane = (tmux: string | undefined, want: string): TestBody => async ($, on) => {
     const opened: { backgroundColor?: string }[] = []
     on('env.get', ($, e) => {
       const name = String((e as { name?: string }).name ?? e)
@@ -6250,22 +6287,19 @@ describe('데스크톱 모양 diff', () => {
       opened.push(e as { backgroundColor?: string })
       return { value: { isPlaced: true } }
     })
-    for (const where of [undefined, '/tmp/tmux-1000/default,1,0']) {
-      tmux = where
-      await $.prompt.submit({ text: '테마', origin: { kind: 'composer' }, wait: false } as never)
-      const want = where ? '#262626' : '#242530'
-      for (let tries = 0; tries < 50; tries++) {
-        opened.length = 0
-        await $.command.run({ command: 'desk-context', args: '' } as never)
-        if (opened.at(-1)?.backgroundColor === want) break
-        await wait(10)
-      }
-      expect(opened.at(-1)?.backgroundColor).toBe(want)
+    await $.prompt.submit({ text: '테마', origin: { kind: 'composer' }, wait: false } as never)
+    for (let tries = 0; tries < 50; tries++) {
+      opened.length = 0
+      await $.command.run({ command: 'desk-context', args: '' } as never)
+      if (opened.at(-1)?.backgroundColor === want) break
+      await wait(10)
     }
-  })
+    expect(opened.at(-1)?.backgroundColor).toBe(want)
+  }
+  test('어두운 테마: 패널 바탕은 말풍선보다 옅은 회색', KO, darkPane(undefined, '#242530'))
+  test('어두운 테마, tmux 안(256색): 패널 바탕은 팔레트 회색', KO, darkPane('/tmp/tmux-1000/default,1,0', '#262626'))
 
-  test('내 말은 테마 강조색을 옅게 얹은 화면 폭 띠, tmux 안(256색)에서는 회색 말풍선', KO, async ($, on) => {
-    let tmux: string | undefined
+  const mineBubble = (tmux: string | undefined): TestBody => async ($, on) => {
     on('env.get', ($, e) => {
       const name = String((e as { name?: string }).name ?? e)
       return { value: (name === 'HOME' ? '/home/t' : name === 'COLORTERM' ? 'truecolor' : name === 'TMUX' ? tmux : undefined) as never }
@@ -6277,32 +6311,31 @@ describe('데스크톱 모양 diff', () => {
     })
     on('prompt.submit', ($, e) => ({ text: e.text }) as never)
     const props = { text: '나도 1번', origin: { kind: 'composer' }, isExpanded: false } as never
-    for (const where of [undefined, '/tmp/tmux-1000/default,1,0']) {
-      tmux = where
-      await $.prompt.submit({ text: '테마', origin: { kind: 'composer' }, wait: false } as never)
-      const want = where ? '"backgroundColor":"#eeeeee"' : '"backgroundColor":"#e2e8f8"'
-      let drawn = ''
-      for (let tries = 0; tries < 50 && !drawn.includes(want); tries++) {
-        const row = await $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'UserMessage', viewport: VIEWPORT, props })
-        drawn = JSON.stringify(await row.drawn())
-        await row.unmount()
-        if (!drawn.includes(want)) await wait(10)
-      }
-      expect(drawn).toContain(want)
-      if (!where) {
-        // 강조색 면일 때 회색 말풍선 색은 쓰이지 않는다
-        expect(drawn).not.toContain(mix('#fafafa', '#000000', 0.055))
-        // 알약이 아니라 화면 폭 띠: 왼쪽 끝에 강조색 막대, 글 뒤는 화면 폭까지 면으로 채운다(인라인 코드 칩과 갈린다)
-        expect(drawn).toContain('{"type":"Text","props":{"color":"claude","backgroundColor":"#e2e8f8"},"children":["▌"]}')
-        expect(drawn).toContain(`" 나도 1번${' '.repeat(VIEWPORT.columns - 2 - 1 - 1 - cellWidth('나도 1번'))}"`)
-        expect(drawn).not.toContain('\ue0b6')
-      } else {
-        // 256색에서는 예전 그대로 회색 알약
-        expect(drawn).toContain('\ue0b6')
-        expect(drawn).not.toContain('▌')
-      }
+    await $.prompt.submit({ text: '테마', origin: { kind: 'composer' }, wait: false } as never)
+    const want = tmux ? '"backgroundColor":"#eeeeee"' : '"backgroundColor":"#e2e8f8"'
+    let drawn = ''
+    for (let tries = 0; tries < 50 && !drawn.includes(want); tries++) {
+      const row = await $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'UserMessage', viewport: VIEWPORT, props })
+      drawn = JSON.stringify(await row.drawn())
+      await row.unmount()
+      if (!drawn.includes(want)) await wait(10)
     }
-  })
+    expect(drawn).toContain(want)
+    if (!tmux) {
+      // 강조색 면일 때 회색 말풍선 색은 쓰이지 않는다
+      expect(drawn).not.toContain(mix('#fafafa', '#000000', 0.055))
+      // 알약이 아니라 화면 폭 띠: 왼쪽 끝에 강조색 막대, 글 뒤는 화면 폭까지 면으로 채운다(인라인 코드 칩과 갈린다)
+      expect(drawn).toContain('{"type":"Text","props":{"color":"claude","backgroundColor":"#e2e8f8"},"children":["▌"]}')
+      expect(drawn).toContain(`" 나도 1번${' '.repeat(VIEWPORT.columns - 2 - 1 - 1 - cellWidth('나도 1번'))}"`)
+      expect(drawn).not.toContain('\ue0b6')
+    } else {
+      // 256색에서는 예전 그대로 회색 알약
+      expect(drawn).toContain('\ue0b6')
+      expect(drawn).not.toContain('▌')
+    }
+  }
+  test('내 말은 테마 강조색을 옅게 얹은 화면 폭 띠', KO, mineBubble(undefined))
+  test('tmux 안(256색)의 내 말은 회색 말풍선', KO, mineBubble('/tmp/tmux-1000/default,1,0'))
 
   // Omarchy 밝은 테마 파일을 읽게 하고 프롬프트 하나로 테마를 읽힌다. 터미널은 truecolor(tmux 밖).
   // sent 를 주면 엔진까지 간 프롬프트(글·context)를 모은다.
@@ -7391,10 +7424,10 @@ test('턴 동안은 기록을 다시 읽지 않고 tool.call 결과로 묶음을
       ] as never,
     }
   ))
-  // 묶음 행에 쓴 것: 고친 호출의 묶음만 쓴다
-  let rows: string[] = []
-  on('state.set', { plugin: 'desk-look', key: 'runRow' }, ($, e, next) => {
-    rows.push(`${e.id}:${((e.value as { calls?: { isRunning: boolean }[] } | null)?.calls ?? []).filter(item => !item.isRunning).length}`)
+  // 다시 그리라고 알린 행: 고친 호출의 묶음만
+  const rows: string[] = []
+  on('state.set', { plugin: 'desk-look', key: 'rowTick' }, ($, e, next) => {
+    rows.push(String(e.id))
     return next(e)
   })
   const row = async () => {
@@ -7408,9 +7441,9 @@ test('턴 동안은 기록을 다시 읽지 않고 tool.call 결과로 묶음을
   await $.session.append({ message: { type: 'user', role: 'user', content: [{ type: 'text', text: '돌려 줘' }] } } as never)
   await wait(30)
   expect(reads).toBe(1)
+  // 아직 그리지 않은 행에는 알리지 않는다: 그릴 때 새 묶음을 본다
+  expect(rows).toEqual([])
   expect(await row()).toContain('···')
-  expect(rows.sort()).toEqual(['b1:0', 'b2:0'])
-  rows = []
   // 결과는 tool.call 에서, 기록에 붙는 결과 메시지는 다시 읽지 않는다
   await $.tool.call({ tool: 'Bash', command: 'ls', tool_use_id: 'b1' } as never)
   await $.tool.call({ tool: 'Bash', command: 'pwd', tool_use_id: 'b2' } as never)
@@ -7418,7 +7451,7 @@ test('턴 동안은 기록을 다시 읽지 않고 tool.call 결과로 묶음을
   await wait(30)
   expect(reads).toBe(1)
   expect(await row()).not.toContain('···')
-  expect(rows).toEqual(['b1:1', 'b1:2'])
+  expect(rows).toEqual(['b1', 'b1'])
   // 모르는 호출이 붙으면 다시 읽는다
   await $.session.append({ message: { type: 'assistant', role: 'assistant', content: [{ type: 'tool_use', id: 'zz', name: 'Bash', input: {} }] } } as never)
   await wait(30)
@@ -8002,4 +8035,399 @@ test('/desk-diff 저장소 여럿이 든 폴더: 바로 아래 저장소들을 �
   expect((await pane.find({ key: 'repo-/repo/subA' }))?.text).toBe('▣ subA')
   expect(await pane.find({ key: 'fold-a.txt' })).toBeDefined()
   await pane.unmount()
+})
+
+test('지난 턴의 행은 다시 그릴 때 엔진 상태를 읽지 않는다: 이번 턴의 도구 행만 바뀐 때를 구독한다', KO, async ($, on) => {
+  const reads: string[] = []
+  on('state.get', { plugin: 'desk-look' }, ($, e, next) => {
+    reads.push(e.id === undefined ? e.key : `${e.key}:${e.id}`)
+    return next(e)
+  })
+  on('process.run', gitStub as never)
+  on('clock.now', () => ({ value: 1_000_000 }))
+  on('clock.every', () => ({ value: { cancel: () => undefined } }) as never)
+  on('clock.after', () => ({ value: undefined }) as never)
+  on('turn.start', ($, e) => ({ turnId: e.turnId }) as never)
+  on('turn.complete', () => ({ text: '끝' }) as never)
+  on('tool.call', () => ({ result: { stdout: 'ok', stderr: '', interrupted: false } }) as never)
+  on('session.messages', () => ({
+    value: [
+      { role: 'user', text: '돌려 줘', toolUses: [] },
+      { role: 'assistant', text: '', toolUses: [{ tool_use_id: 's1', tool: 'Bash', input: { command: 'ls' } }, { tool_use_id: 's2', tool: 'Bash', input: { command: 'pwd' } }] },
+    ] as never,
+  }))
+  const draw = async (component: string, requestId: string, props: object) => {
+    reads.length = 0
+    const mounted = await $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component, requestId, viewport: VIEWPORT, props } as never)
+    const drawn = JSON.stringify(await mounted.drawn())
+    await mounted.unmount()
+    return drawn
+  }
+  const tool = () => draw('ToolUse', 's1', { tool_use_id: 's1', tool: 'Bash', input: { command: 'ls' }, isRunning: false, isErrored: false, isInterrupted: false })
+  await $.turn.start({ text: '돌려 줘', turnId: 't1' } as never)
+  await $.session.append({ message: { type: 'user', role: 'user', content: [{ type: 'text', text: '돌려 줘' }] } } as never)
+  await wait(30)
+  await tool()
+  expect(reads).toContain('rowTick:s1')
+  await $.tool.call({ tool: 'Bash', command: 'ls', tool_use_id: 's1' } as never)
+  await $.tool.call({ tool: 'Bash', command: 'pwd', tool_use_id: 's2' } as never)
+  await $.turn.complete({ durationMs: 3000, reason: 'answer', answer: '끝', turnId: 't1' } as never)
+  await $.turn.start({ text: '다음', turnId: 't2' } as never)
+  await wait(30)
+  expect(await tool()).toContain('Ran 2 commands')
+  expect(reads).toEqual(['openRow:s1'])
+  await draw('AssistantMessage', 'a1', { text: '끝난 답변 `a.ts`', isFirstOfReply: true })
+  await draw('AssistantMessage', 'a1', { text: '끝난 답변 `a.ts`', isFirstOfReply: true })
+  expect(reads).toEqual([])
+})
+
+test('행을 펴면 그 행의 상태만 바뀐다', KO, async ($, on) => {
+  const writes: string[] = []
+  on('state.set', { plugin: 'desk-look' }, ($, e, next) => {
+    writes.push(e.id === undefined ? e.key : `${e.key}:${e.id}`)
+    return next(e)
+  })
+  const mount = (id: string) =>
+    $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'ToolUse', requestId: id, viewport: VIEWPORT, props: { tool_use_id: id, tool: 'Bash', input: { command: 'ls' }, isRunning: false, isErrored: false, isInterrupted: false, output: { stdout: `out-${id}`, stderr: '', interrupted: false } } as never })
+  const [one, two] = [await mount('one'), await mount('two')]
+  await one.press({ key: 'row-one' })
+  await wait(10)
+  expect(writes).toEqual(['openRow:one'])
+  expect(JSON.stringify(await one.drawn())).toContain('out-one')
+  expect(JSON.stringify(await two.drawn())).not.toContain('out-two')
+  await one.unmount()
+  await two.unmount()
+})
+
+test('막혀 돌지 않은 호출의 표시는 대화와 함께 남는다', KO, async ($, on) => {
+  const kept: unknown[] = []
+  on('state.set', { plugin: 'desk-look', key: 'notRun' }, ($, e, next) => {
+    kept.push([e.value, e.lasts])
+    return next(e)
+  })
+  on('process.run', gitStub as never)
+  on('clock.now', () => ({ value: 1_000_000 }))
+  on('tool.check', () => ({ decision: 'deny', reason: 'denied', rule: 'Bash(cat *)' }))
+  on('tool.call', () => ({ result: 'Error', text: 'Error', isError: true }) as never)
+  await $.tool.call({ tool: 'Bash', command: 'cat x', tool_use_id: 'n1' } as never)
+  await wait(10)
+  expect(kept).toEqual([[['n1'], 'transcript']])
+})
+
+test('이어 연 대화의 첫 행은 묶음·카드·막힌 표시·지난 바탕 면을 함께 읽고 나서 그린다', KO, async ($, on) => {
+  const face = { mode: 'dark', background: '#1a1b26', bubble: '#303030' }
+  on('process.run', gitStub as never)
+  on('session.cwd', () => ({ value: '/repo' }))
+  on('clock.sleep', async () => {
+    await wait(400)
+    return { value: undefined } as never
+  })
+  let asked = 0
+  on('session.messages', async () => {
+    asked++
+    await wait(20)
+    return {
+      value: [
+        { role: 'user', text: '돌려 줘', toolUses: [] },
+        { role: 'assistant', text: '', toolUses: [{ tool_use_id: 'r1', tool: 'Bash', input: { command: 'ls' }, result: 'a' }, { tool_use_id: 'r2', tool: 'Bash', input: { command: 'rm x' }, result: 'no', isError: true }] },
+        { role: 'assistant', text: '다 했어요', toolUses: [] },
+      ],
+    } as never
+  })
+  on('store.get', ($, e) => ({ value: e.key === 'look' ? { face, kind: null, byEngine: false, roots: ['/repo'] } : undefined }) as never)
+  on('state.get', { plugin: 'desk-look', key: 'notRun' }, () => ({ value: { value: ['r2'], version: 1 } }) as never)
+  on('state.get', { plugin: 'desk-look', key: 'savedCards', id: '0' }, () => ({ value: { value: { seq: 0, row: 'end', durationMs: 5000, files: [{ path: '/repo/a.ts', added: 1, removed: 0 }], mark: answerMark('다 했어요') }, version: 1 } }) as never)
+  on('ui.render', { component: 'TurnDuration' }, ($, e) => {
+    const { Text } = $.ui.resolve(e)
+    return <Text>Baked for 5s</Text>
+  })
+  // session.start 는 아직 오지 않았다
+  const draw = async (component: string, requestId: string, props: object) => {
+    const mounted = await $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component, requestId, viewport: WIDE, props } as never)
+    const drawn = JSON.stringify(await mounted.drawn())
+    await mounted.unmount()
+    return drawn
+  }
+  const [tool, end, said, reply] = await Promise.all([
+    draw('ToolUse', 'r1', { tool_use_id: 'r1', tool: 'Bash', input: { command: 'ls' }, isRunning: false, isErrored: false, isInterrupted: false, output: 'a' }),
+    draw('TurnDuration', 'end', { durationMs: 5000 }),
+    draw('UserMessage', 'u1', { text: '돌려 줘', origin: { kind: 'composer' }, isExpanded: false }),
+    draw('AssistantMessage', 'a1', { text: '`src/a.ts` 를 고쳤어요', isFirstOfReply: true }),
+  ])
+  expect(tool).toContain('Ran a command · 1 not run')
+  expect(end).toContain('Edited 1 file')
+  expect(end).toContain('⧉ copy')
+  expect(said).toContain('"#303030"')
+  expect(reply).toContain('"href":"file:///repo/src/a.ts"')
+  expect(asked).toBe(1)
+})
+
+test('기다리는 에이전트 줄은 도는 동안만 기록을 구독한다', KO, async ($, on) => {
+  const reads: string[] = []
+  on('state.get', { plugin: 'desk-look', key: 'agents' }, ($, e, next) => {
+    reads.push(e.key)
+    return next(e)
+  })
+  on('process.run', gitStub as never)
+  on('clock.now', () => ({ value: 1_000_000 }))
+  on('clock.every', () => ({ value: { cancel: () => undefined } }) as never)
+  on('ui.render', { component: 'TurnDuration' }, ($, e) => {
+    const { Text } = $.ui.resolve(e)
+    return <Text>Baked for 3s</Text>
+  })
+  let list = [{ id: 'w9', type: 'Explore', status: 'running', description: '찾기', startedAt: 0 }]
+  on('agent.list', () => ({ value: list }) as never)
+  on('ui.open', () => ({ value: { isPlaced: true } }) as never)
+  await $.command.run({ command: 'desk-tasks', args: '' } as never)
+  await wait(50)
+  const line = async () => {
+    reads.length = 0
+    const mounted = await $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'TurnDuration', requestId: 'wait', viewport: VIEWPORT, props: { durationMs: 3000, waitingFor: { agents: [{ id: 'w9', agentType: 'Explore' }] } } as never })
+    const drawn = JSON.stringify(await mounted.drawn())
+    await mounted.unmount()
+    return drawn
+  }
+  expect(await line()).toContain('···')
+  expect(reads.length).toBe(1)
+  list = [{ ...list[0]!, status: 'completed' }]
+  await $.command.run({ command: 'desk-tasks', args: '' } as never)
+  await wait(50)
+  const done = await line()
+  expect(done).toContain('◆')
+  expect(reads.length).toBe(0)
+})
+
+test('한 메시지의 편집 여럿: git 은 겹쳐 띄우지 않고, 도는 것이 끝난 뒤 한 번만 더 읽는다', KO, async ($, on) => {
+  let diffs = 0
+  let running = 0
+  let most = 0
+  on('process.run', async ($, e) => {
+    if (e.argv[1] === 'diff' && e.argv[2] === 'HEAD') {
+      diffs++
+      running++
+      most = Math.max(most, running)
+      await wait(30)
+      running--
+    }
+    return gitStub($, e as never) as never
+  })
+  on('clock.now', () => ({ value: 0 }))
+  on('tool.call', () => ({ result: 'ok' }) as never)
+  await Promise.all(['a', 'b', 'c', 'd'].map(name => $.tool.call({ tool: 'Edit', file_path: `/repo/${name}.txt`, old_string: 'a', new_string: 'b', tool_use_id: name } as never)))
+  await wait(200)
+  expect(diffs).toBe(2)
+  expect(most).toBe(1)
+})
+
+test('기록을 다시 읽어도 이미 아는 도구 출력은 지킨다: 엔진은 지난 턴에 읽은 파일의 내용을 비운다', () => {
+  const call = (id: string, output: unknown) => ({ tool_use_id: id, tool: 'Read', input: {}, isRunning: false, isErrored: false, isInterrupted: false, output })
+  const known = { firstOf: { a: 'a', b: 'a' }, calls: { a: [call('a', '내용'), call('b', '둘째')] } }
+  const again = keepOutputs({ firstOf: { a: 'a', b: 'a', c: 'c' }, calls: { a: [call('a', ''), call('b', '바뀐 둘째')], c: [call('c', '')] } }, known)
+  expect(again.calls.a?.map(item => item.output)).toEqual(['내용', '바뀐 둘째'])
+  expect(again.calls.c?.[0]?.output).toBe('')
+})
+
+test('붙여 넣은 이미지: 이미지가 없는 대화는 폴더를 훑지 않고, 세션이 바뀌면 그 세션의 폴더에서 찾는다', KO, async ($, on) => {
+  const listed: string[] = []
+  let session = 's1'
+  on('env.get', ($, e) => ({ value: (e as { name?: string }).name === 'TERM' ? 'xterm-ghostty' : undefined }) as never)
+  on('fs.read', ($, e) => {
+    if ((e as { length?: number }).length === 24) return { value: { base64: btoa(String.fromCharCode(137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 1, 234, 0, 0, 1, 42)) } } as never
+    throw new Error('ENOENT')
+  })
+  on('fs.list', ($, e) => {
+    const path = String((e as { path?: string }).path)
+    listed.push(path)
+    if (path === '/tmp/claude-501') return { value: [{ name: '-repo', kind: 'dir', size: 0, mtimeMs: 1 }] } as never
+    if (path.endsWith('/images')) return { value: [{ name: '1.png', kind: 'file', size: 9, mtimeMs: 1 }] } as never
+    return { value: [] } as never
+  })
+  on('fs.exists', ($, e) => ({ value: String((e as { path?: string }).path).endsWith(`/${session}/images`) }) as never)
+  on('session.id', () => ({ value: session }))
+  on('session.messages', () => ({ value: [] }))
+  on('process.run', ($, e) => ({ value: { exitCode: 0, stdout: e.argv[0] === 'id' ? '501\n' : '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }) as never)
+  on('clock.now', () => ({ value: 0 }))
+  on('clock.every', () => ({ value: undefined }))
+  on('clock.after', () => ({ value: undefined }) as never)
+  on('command.register', () => ({ value: undefined as never }))
+  on('session.start', ($, e) => e as never)
+  on('session.end', () => ({ sessionId: session }) as never)
+  on('tool.call', () => ({ result: 'ok' }) as never)
+  await $.session.start({ source: 'startup', cwd: '/repo', surface: 'terminal' } as never)
+  await $.session.append({ message: { type: 'user', role: 'user', content: [{ type: 'tool_result', tool_use_id: 'b1', content: 'ok' }] } } as never)
+  await wait(60)
+  const images = () => listed.filter(path => path.startsWith('/tmp/claude-501'))
+  expect(images()).toEqual([])
+  const thumb = async () => {
+    for (let tries = 0; tries < 40; tries++) {
+      const row = await $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'UserMessage', viewport: VIEWPORT, props: { text: '[Image #1] 봐 줘', origin: { kind: 'composer' }, isExpanded: false } } as never)
+      const file = /"file":"([^"]+)"/.exec(JSON.stringify(await row.drawn()))?.[1]
+      await row.unmount()
+      if (file?.includes(session)) return file
+      await wait(10)
+    }
+    return null
+  }
+  expect(await thumb()).toBe('/tmp/claude-501/-repo/s1/images/1.png')
+  // /clear 뒤의 새 세션: 옛 세션의 그림이 아니라 그 세션의 그림
+  session = 's2'
+  await $.session.end({ reason: 'clear' } as never)
+  expect(await thumb()).toBe('/tmp/claude-501/-repo/s2/images/1.png')
+})
+
+test('테마는 설정에서 그 키만 읽고, 바뀐 것이 없으면 거기서 끝낸다', KO, async ($, on) => {
+  const seen: string[] = []
+  let theme: string | undefined = 'dark'
+  on('env.get', ($, e) => ({ value: ({ HOME: '/home/t', COLORTERM: 'truecolor' } as Record<string, string>)[String((e as { name?: string }).name)] as never }))
+  on('fs.read', ($, e) => {
+    if (String((e as { path?: string }).path).endsWith('colors.toml')) return { value: 'mode = "dark"\nbackground = "#1a1b26"\n' } as never
+    throw new Error('ENOENT')
+  })
+  on('settings.read', () => {
+    seen.push('settings')
+    return { value: theme === undefined ? {} : { theme } } as never
+  })
+  on('config.list', () => {
+    seen.push('config')
+    return { value: [] } as never
+  })
+  on('state.set', { plugin: 'desk-look', key: 'surface' }, ($, e, next) => {
+    seen.push(`면 ${(e.value as { mode?: string } | null)?.mode ?? '없음'}`)
+    return next(e)
+  })
+  on('prompt.submit', ($, e) => ({ text: e.text }) as never)
+  const submit = async () => {
+    await $.prompt.submit({ text: '테마', origin: { kind: 'composer' }, wait: false } as never)
+    await wait(30)
+    return seen.splice(0)
+  }
+  expect(await submit()).toEqual(['settings', '면 dark'])
+  expect(await submit()).toEqual(['settings'])
+  // 설정에 없으면 엔진 기본(dark)과 같으니 그대로다
+  theme = undefined
+  expect(await submit()).toEqual(['settings'])
+  // 밝은 테마로 바꾸면 어두운 omarchy 면과 어긋나 면을 끈다
+  theme = 'light'
+  expect(await submit()).toEqual(['settings', '면 없음'])
+})
+
+test('글 문법은 엔진과 같은 파서로 읽는다: 밑줄 기울임, 겹친 강조, 백틱 여럿, 그림, 메일, 괄호 든 주소', () => {
+  const text = (content: string) => ({ kind: 'text', text: content })
+  expect(parseInline('_기울임_ snake_case_name')).toEqual([{ kind: 'italic', children: [text('기울임')] }, text(' snake_case_name')])
+  expect(parseInline('***둘 다***')).toEqual([{ kind: 'italic', children: [{ kind: 'bold', children: [text('둘 다')] }] }])
+  expect(parseInline('**굵은 글 *안의 기울임* 끝**')).toEqual([{ kind: 'bold', children: [text('굵은 글 '), { kind: 'italic', children: [text('안의 기울임')] }, text(' 끝')] }])
+  expect(parseInline('`` a`b ``')).toEqual([{ kind: 'code', text: 'a`b' }])
+  expect(parseInline('[위키](https://en.wikipedia.org/wiki/Foo_(bar))')).toEqual([{ kind: 'link', href: 'https://en.wikipedia.org/wiki/Foo_(bar)', children: [text('위키')] }])
+  expect(parseInline('www.example.com')).toEqual([{ kind: 'link', href: 'http://www.example.com', children: [text('www.example.com')] }])
+  // 물결 하나는 글자, 둘은 지운 글
+  expect(parseInline('약 ~20개 ~ 30개 ~~지운 것~~')).toEqual([text('약 ~20개 ~ 30개 '), { kind: 'strike', children: [text('지운 것')] }])
+  // 닫지 않은 <a> 가 다음 글의 주소까지 삼키지 않는다
+  parseInline('<a href="x"> 열린 태그')
+  expect(parseInline('https://a.dev')[0]?.kind).toBe('link')
+  // 그림과 메일은 터미널에서 엔진처럼 글자로 적는다
+  expect(plainText(parseInline('![로고](https://e.com/a.png) ![](b.png) <me@example.com>'))).toBe('로고 (https://e.com/a.png) b.png me@example.com')
+})
+
+test('줄바꿈: 대화의 글은 엔진처럼 그대로, 문서는 잇되 줄 끝 빈칸 둘과 \\ 만 바꾼다. HTML 블록은 쓴 그대로', () => {
+  const els = { Box: 'Box', Text: 'Text', Code: 'Code', Link: 'Link', Button: 'Button' } as never
+  const colors = { text: 'text', muted: 'inactive', border: 'subtle', code: 'claude', link: 'suggestion', accent: 'claude' }
+  const words = (node: unknown): string => (typeof node === 'string' ? node : node && typeof node === 'object' ? (((node as { children?: unknown[] }).children ?? (node as { props: { children?: unknown[] } }).props.children ?? []) as unknown[]).map(words).join('') : '')
+  const source = '첫 줄\n둘째 줄\\\n셋째  \n넷째\n\n<details>\n안쪽 **글**\n</details>'
+  expect(words(renderMarkdown(source, els, colors, 80))).toBe('첫 줄\n둘째 줄\n셋째\n넷째<details>\n안쪽 **글**\n</details>')
+  expect(words(renderMarkdown(source, els, colors, 80, { document: true }))).toBe('첫 줄 둘째 줄\n셋째\n넷째<details>\n안쪽 **글**\n</details>')
+  // 줄 끝의 \\ 둘은 글자 하나다
+  expect(parseBlocks('a\\\\\nb')).toEqual([{ kind: 'paragraph', text: 'a\\\\ b' }])
+})
+
+test('인용 위아래는 빈 줄 하나: 막대만 보이는 테두리의 자리가 곧 간격이다', () => {
+  const els = { Box: 'Box', Text: 'Text', Code: 'Code', Link: 'Link', Button: 'Button' } as never
+  const colors = { text: 'text', muted: 'inactive', border: 'subtle', code: 'claude', link: 'suggestion', accent: 'claude' }
+  // 글, 빈 줄(위 테두리), 인용, 빈 줄(아래 테두리), 글
+  expect(treeRows(renderMarkdown('앞\n\n> 인용\n\n뒤', els, colors, 80), 80)).toBe(5)
+  // 알림 상자는 테두리가 보이니 한 줄 띄운다
+  expect(treeRows(renderMarkdown('앞\n\n> [!NOTE]\n> 알림\n\n뒤', els, colors, 80), 80)).toBe(1 + 1 + 4 + 1 + 1)
+})
+
+test('이어 연 세션: 다시 열기 전에 돈 에이전트를 기록에서 되살린다', () => {
+  const use = (id: string, input: object, result: unknown, tool = 'Agent') => ({ role: 'assistant' as const, text: '', toolUses: [{ tool_use_id: id, tool, input: input as Record<string, unknown>, result }] })
+  const notice = (id: string, status: string, usage = '') => ({ role: 'user' as const, text: `<task-notification>\n<task-id>${id}</task-id>\n<status>${status}</status>\n<summary>끝</summary>${usage}\n</task-notification>`, toolUses: [] })
+  const past = earlierAgents([
+    use('t1', { description: '찾기', subagent_type: 'Explore', prompt: 'p' }, { agentId: 'a1', status: 'completed', resolvedModel: 'claude-haiku-5-5', totalToolUseCount: 3, totalDurationMs: 4000, totalTokens: 9000, content: [] }),
+    use('t2', { description: '뒤에서', prompt: 'p', name: 'back' }, { agentId: 'a2', status: 'async_launched', resolvedModel: 'claude-sonnet-5-6' }),
+    use('t3', { description: '멈춘 것', prompt: 'p' }, { agentId: 'a3', status: 'async_launched' }),
+    use('t4', { description: 'https://e.com 읽기', prompt: 'https://e.com', subagent_type: 'web-fetch' }, { agentId: 'a4', status: 'completed' }),
+    use('t5', { command: 'ls' }, { stdout: '' }, 'Bash'),
+    notice('a2', 'failed', '\n<usage><subagent_tokens>6563</subagent_tokens><tool_uses>1</tool_uses><duration_ms>198</duration_ms></usage>'),
+    notice('zz', 'completed'),
+  ])
+  // 늦게 띄운 것부터, 페이지 읽기와 셸은 빼고
+  expect(Object.keys(past)).toEqual(['a3', 'a2', 'a1'])
+  expect(past.a1).toMatchObject({ description: '찾기', type: 'Explore', model: 'claude-haiku-5-5', status: 'completed', toolUses: 3, tokens: 9000, durationMs: 4000, isEarlier: true })
+  expect(past.a2).toMatchObject({ name: 'back', status: 'failed', toolUses: 1, tokens: 6563, durationMs: 198 })
+  expect(past.a3?.status).toBe('killed')
+  // 목록에서는 이번에 끝난 것과 따로 모이고, 다시 부르면 도는 목록으로 옮겨 간다
+  expect(orderAgents(past)).toMatchObject({ live: [], done: [], earlier: [{ id: 'a3' }, { id: 'a2' }, { id: 'a1' }] })
+  const again = mergeAgents(past, [{ id: 'a1', description: '찾기', type: 'Explore', status: 'running' } as never], 5)
+  expect(orderAgents(again).live.map(agent => agent.id)).toEqual(['a1'])
+  expect(orderAgents(mergeAgents(again, [{ id: 'a1', description: '찾기', type: 'Explore', status: 'completed' } as never], 9)).done.map(agent => agent.id)).toEqual(['a1'])
+})
+
+test('/desk-tasks: 이어 연 세션의 앞부분 에이전트는 접어 두고, 누르면 펼친다', KO, async ($, on) => {
+  on('process.run', gitStub as never)
+  on('clock.now', () => ({ value: 1_000_000 }))
+  on('clock.every', () => ({ value: undefined }))
+  on('command.register', () => ({ value: undefined as never }))
+  on('session.start', ($, e) => e as never)
+  on('agent.list', () => ({ value: [] }))
+  on('ui.open', () => ({ value: { isPlaced: true } }) as never)
+  on('session.messages', () => ({ value: [{ role: 'assistant', text: '', toolUses: [{ tool_use_id: 't1', tool: 'Agent', input: { description: '찾기', subagent_type: 'Explore' }, result: { agentId: 'a1', status: 'completed', totalToolUseCount: 3, totalDurationMs: 4000, content: [] } }] }] }) as never)
+  await $.session.start({ source: 'resume', cwd: '/repo', surface: 'terminal' } as never)
+  await wait(60)
+  await $.command.run({ command: 'desk-tasks', args: '' } as never)
+  const pane = await $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'Pane', requestId: 'desk-tasks', viewport: VIEWPORT, props: { title: '작업', isFocused: true } as never })
+  expect(JSON.stringify(await pane.drawn())).toContain('이 세션의 백그라운드 작업이 아직 없어요.')
+  expect((await pane.find({ key: 'tasks-earlier-fold' }))?.text).toContain('이 세션 앞부분 1')
+  expect(await pane.find({ key: 'agent-card-a1' })).toBeUndefined()
+  await pane.press({ key: 'tasks-earlier-fold' })
+  await wait(10)
+  const drawn = JSON.stringify(await pane.drawn())
+  expect(drawn).toContain('찾기')
+  expect(drawn).toContain('4s')
+  await pane.unmount()
+})
+
+test('세션 흐름: 턴 끝의 점을 카드와 함께 남기고, 이어 연 세션에서 되돌린다. 비용이 0 부터 다시 세면 그 값이 그 턴의 비용', KO, async ($, on) => {
+  const point = (at: number, costUsd: number) => ({ at, tokens: 1000, percent: 5, costUsd, turn: null })
+  expect(turnCosts([point(1, 1), point(2, 3), point(3, 0.5), point(4, 0.75)])).toEqual([2, 0.5, 0.25])
+  const noon = new Date(2026, 11, 28, 12, 5).getTime()
+  expect([dayTime(noon, noon), dayTime(noon - 86_400_000, noon)]).toEqual(['12:05', '12/27 12:05'])
+  const kept: SavedCard[] = []
+  on('state.set', { plugin: 'desk-look', key: 'savedCards' }, ($, e, next) => {
+    kept.push(e.value as SavedCard)
+    return next(e)
+  })
+  on('process.run', gitStub as never)
+  on('clock.now', () => ({ value: noon }))
+  on('session.usage', () => ({ value: USAGE(20) }) as never)
+  on('turn.complete', () => ({ text: '끝났어요' }) as never)
+  await $.turn.complete({ durationMs: 3000, reason: 'answer', answer: '끝났어요', turnId: 't1' } as never)
+  await wait(30)
+  expect(kept[0]?.flow).toMatchObject({ at: noon, percent: 20 })
+})
+
+test('파일 경로 클릭: 에이전트의 보고와 계획에서도 답변처럼 연다. 좁은 화면이면 글자로 둔다', KO, async ($, on) => {
+  linkWorld(on)
+  await $.tool.call({ tool: 'Bash', command: 'ls', tool_use_id: 'x' } as never)
+  await wait(30)
+  const card = async (viewport: object) => {
+    // 넓은 화면인지는 답변을 그릴 때 안다
+    const reply = await $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'AssistantMessage', viewport: viewport as never, props: { text: '글', isFirstOfReply: true } })
+    await reply.unmount()
+    const row = await $.ui.mount({ plugin: 'desk-look', surface: 'terminal', component: 'ToolUse', requestId: 'p1', viewport: viewport as never, props: { tool_use_id: 'p1', tool: 'ExitPlanMode', input: { plan: '1. src/a.ts:3 고치기' }, isRunning: false, isErrored: false, isInterrupted: false, output: { plan: '1. src/a.ts:3 고치기' } } as never })
+    const drawn = JSON.stringify(await row.drawn())
+    await row.unmount()
+    return drawn
+  }
+  expect(await card({ columns: 80, rows: 40, isFullscreen: true })).not.toContain('file://')
+  expect(await card(WIDE)).toContain('"href":"file:///repo/src/a.ts#L3"')
 })

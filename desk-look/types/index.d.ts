@@ -21,14 +21,14 @@ export type RunCall = {
   isErrored: boolean
   isInterrupted: boolean
   output?: unknown
-  // 규칙·훅에 막혀 돌지 않았다(그릴 때만 notRun 기록에서 단다).
+  // 규칙·훅에 막혀 돌지 않았다.
   isNotRun?: boolean
 }
 
 // 답변 텍스트 없이 이어진 도구 호출 묶음. firstOf: 호출 id → 묶음 첫 호출 id.
 export type Runs = { firstOf: Record<string, string>; calls: Record<string, RunCall[]> }
 
-// 도구 호출 하나의 행이 읽는 몫: 그 호출이 든 묶음의 첫 호출 id, 첫 호출이면 묶음 전체의 호출.
+// 도구 호출 하나의 행이 맡은 몫: 그 호출이 든 묶음의 첫 호출 id, 첫 호출이면 묶음 전체의 호출.
 export type RunRow = { first: string; calls?: RunCall[] }
 
 // 붙여 넣은 이미지 파일과 PNG 헤더의 크기. 키는 [Image #N] 의 N.
@@ -78,7 +78,8 @@ export type AskState = { id: string; dir: string; questions: AskQuestion[]; step
 // stats: 진행 띠를 띄운 긴 턴의 요약(명령 수·실패·에이전트·할 일). 짧은 턴과 옛 카드는 없다.
 export type TurnStats = { commands: number; failed: number; agents: number; tasksDone: number; tasksTotal: number }
 // 대화와 함께 남기는 카드(이어 연 세션에 되돌린다). seq 는 몇 번째 카드인지, mark 는 답변 글의 지문(글은 대화 기록에서 찾는다).
-export type SavedCard = { seq: number; row?: string; durationMs: number; files: TurnEdit[]; stats?: TurnStats; mark: string }
+// flow 는 그 턴 끝의 컨텍스트·비용: /desk-context 의 세션 흐름이 이어 연 뒤에도 이어진다.
+export type SavedCard = { seq: number; row?: string; durationMs: number; files: TurnEdit[]; stats?: TurnStats; mark: string; flow?: ContextPoint }
 // row: 턴 끝 줄의 id(엔진 기록의 turn_duration 행).
 export type TurnCard = { row?: string; durationMs: number; files: TurnEdit[]; text?: string; stats?: TurnStats }
 
@@ -232,6 +233,9 @@ export type AgentRecord = {
   command?: string
   outputFile?: string
   summary?: string
+  // 이어 연 세션에서 다시 열기 전에 끝난 에이전트. 시각을 몰라 걸린 시간(durationMs)만 있다.
+  isEarlier?: boolean
+  durationMs?: number
   // 사용자가 목록에서 뺀 끝난 작업. 기록은 남겨 엔진 목록을 다시 합쳐도 되살아나지 않는다.
   dismissed?: boolean
 }
@@ -254,6 +258,8 @@ declare module 'claude-code' {
   interface PluginState {
     'desk-look': {
       open: Record<string, boolean>
+      // 대화의 행 하나 안에서 펴고 접은 것(행의 requestId 마다). open 에 두면 하나를 펼 때마다 화면의 모든 행이 다시 그려진다.
+      openRow: StateFamily<Record<string, boolean>>
       diff: FileDiff[]
       repo: RepoInfo | null
       surface: Surface | null
@@ -261,13 +267,12 @@ declare module 'claude-code' {
       repoTabs: RepoTab[]
       repoPick: string | null
       otherRepo: OtherRepo | null
-      // 호출 id 마다 그 행이 읽는 묶음 몫(RunRow). 대화 전체를 한 값에 두면 쓸 때마다 화면의 모든 행이 통째로 다시 읽었다.
-      runRow: StateFamily<RunRow | null>
+      // 이번 턴에 생긴 도구 행마다 바뀐 횟수. 행이 이것을 읽어 구독하고, 묶음의 내용은 모듈에 둔 것(currentRuns)을 쓴다.
+      rowTick: StateFamily<number>
       // 이 세션이 성공한 편집을 파일별로(diff 패널의 저장소 밖 파일, git 이 무시하는 파일).
       sessionEdits: SessionEdit[]
-      // 규칙·PreToolUse 훅에 막혀 돌지 않은 호출 id(tool.check 의 deny).
-      notRun: Record<string, true>
-      images: Record<string, ImageInfo>
+      // 규칙·PreToolUse 훅에 막혀 돌지 않은 호출 id(tool.check 의 deny). 대화와 함께 남긴다.
+      notRun: string[]
       // 터미널이 그림을 그리는 길(멀티플렉서 밖의 kitty·Ghostty, 전체 화면의 iTerm2). 못 그리면 null.
       graphics: Graphics
       // 엔진이 전체 화면에서 붙여 넣은 이미지의 썸네일을 직접 그리는 환경인지. 그때는 말풍선 위 썸네일을 그리지 않는다.
@@ -275,7 +280,8 @@ declare module 'claude-code' {
       // herdr 에 `herdr --remote` 클라이언트가 붙어 있는지. 그 터미널은 알 수 없어 붙은 동안 그림 없이 그린다.
       herdrRemote: boolean
       pendingEdits: TurnEdit[]
-      turnCards: TurnCard[]
+      // 턴 끝 카드가 생긴 횟수. 카드와 답변 글은 모듈에 둔다(cards).
+      cardTick: number
       scheduled: ScheduledTask[]
       savedCards: StateFamily<SavedCard | null>
       sessions: SessionEntry[]

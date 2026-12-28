@@ -1,4 +1,4 @@
-import { ALERT, ALERTS, type Block, type Inline, parseBlocks, parseInline, plainText, splitFrontMatter } from './markdown'
+import { ALERT, ALERTS, type Block, type Inline, parseBlocks, parseInline, splitFrontMatter } from './markdown'
 
 // 미리보기 문서를 브라우저 창 하나로 펼칠 HTML: 그림과 mermaid 를 진짜 그림으로 보거나 터미널 밖에 띄워 둘 때.
 // 패널과 같은 파서를 써서 같은 문서 구조로 그린다.
@@ -9,29 +9,18 @@ const escape = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;
 // javascript: 같은 주소는 링크로 걸지 않는다. 상대 경로는 <base> 로 문서 폴더에서 푼다.
 const safeHref = (href: string) => (/^[a-z][a-z0-9+.-]*:/i.test(href) && !/^(https?|mailto|file):/i.test(href) ? null : href)
 
-// 패널 파서에는 그림 문법이 없어 ![설명](주소) 가 '!' 글자 + 링크로 온다. 브라우저에서는 그림으로 되살린다.
-type Piece = Inline | { kind: 'image'; src: string; alt: string }
-
-function images(nodes: Inline[]): Piece[] {
-  return nodes.flatMap((node, index): Piece[] => {
-    const next = nodes[index + 1]
-    const previous = nodes[index - 1]
-    if (node.kind === 'text' && node.text.endsWith('!') && next?.kind === 'link') return node.text.length > 1 ? [{ kind: 'text' as const, text: node.text.slice(0, -1) }] : []
-    if (node.kind === 'link' && previous?.kind === 'text' && previous.text.endsWith('!')) return [{ kind: 'image' as const, src: node.href, alt: plainText(node.children) }]
-    return [node]
-  })
-}
+const lines = (text: string) => escape(text).replace(/\n/g, '<br>')
 
 function inline(nodes: Inline[]): string {
-  return images(nodes)
+  return nodes
     .map(node => {
       switch (node.kind) {
         case 'image': {
-          const src = safeHref(node.src)
+          const src = safeHref(node.href)
           return src === null ? escape(node.alt) : `<img src="${escape(src)}" alt="${escape(node.alt)}">`
         }
         case 'text':
-          return escape(node.text)
+          return lines(node.text)
         case 'code':
           return `<code>${escape(node.text)}</code>`
         case 'bold':
@@ -69,7 +58,7 @@ function blocks(list: Block[]): string {
           return `<h${level}>${prose(block.text)}</h${level}>`
         }
         case 'paragraph':
-          return `<p>${prose(block.text)}</p>`
+          return `<p>${block.isRaw ? lines(block.text) : prose(block.text)}</p>`
         case 'rule':
           return '<hr>'
         case 'code':

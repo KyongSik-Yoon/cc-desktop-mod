@@ -220,13 +220,13 @@ export function sparkline(values: ReadonlyArray<number>): string {
   return values.map(value => (top <= 0 || value <= 0 ? '▁' : LEVELS[Math.max(1, Math.round((value / top) * 8))] ?? '█')).join('')
 }
 
-// 턴마다 비용: 앞 점과의 세션 비용 차. 앞 점이 없는 첫 점(다시 올린 뒤의 첫 턴 등)은 알 수 없어 뺀다.
+// 턴마다 비용: 앞 점과의 세션 비용 차. 앞 점이 없는 첫 점은 알 수 없어 뺀다. 합계가 줄었으면 이어 연 세션이 0 부터 다시 센 것이다.
 export function turnCosts(points: ReadonlyArray<ContextPoint>): number[] {
   const costs: number[] = []
   for (let index = 1; index < points.length; index++) {
     const before = points[index - 1]?.costUsd
     const after = points[index]?.costUsd
-    if (before != null && after != null) costs.push(Math.max(0, after - before))
+    if (before != null && after != null) costs.push(after >= before ? after - before : after)
   }
   return costs
 }
@@ -236,7 +236,13 @@ export function compactionPoints(points: ReadonlyArray<ContextPoint>, compaction
   return compactions.map(compaction => points.findIndex(point => point.at >= compaction.at)).filter(index => index >= 0)
 }
 
-// 그래프 아래의 시각(로컬 시계 HH:MM).
+// 그래프의 시각: 보는 날과 다른 날이면(이어 연 세션) 날짜를 앞에.
+export function dayTime(ms: number, today: number): string {
+  const [date, now] = [new Date(ms), new Date(today)]
+  return date.toDateString() === now.toDateString() ? hhmm(ms) : `${date.getMonth() + 1}/${date.getDate()} ${hhmm(ms)}`
+}
+
+// 로컬 시계 HH:MM.
 export function hhmm(ms: number): string {
   const date = new Date(ms)
   return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
