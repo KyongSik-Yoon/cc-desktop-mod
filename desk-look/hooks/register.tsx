@@ -1,5 +1,5 @@
 import { atom, memberOf, read, update } from 'claude-code'
-import type { Chunk, Elements, EngineInterface, ModelUsage, Register, RenderSurface, TextHoverProps, Timer, ToolGroupCall, TurnStepResult, UiPressArgument, UiScrollArgs } from 'claude-code'
+import type { Chunk, Elements, EngineInterface, ModelUsage, Register, RenderSurface, TextHoverProps, Timer, ToolGroupCall, TurnStepResult, UiPressArgument, UiScrollArgs, SessionMessage } from 'claude-code'
 
 import type { ActivityKind, ActivityLog, ActivityState, TurnStats, AgentDetail, AgentRecord, AskQuestion, CommentDraft, LineComment, DiffFilter, DiffScope, DiffView, FileDiff, OpenedGaps, ImageInfo, PrCheck, PrInfo, PrState, PrThread, RepoInfo, RunCall, RunRow, Runs, AskState, CommitInfo, FoldedPane, Graphics, SessionEdit, SessionEntry, LiveSession, PreviewFile, SavedCard, ScheduledTask, OtherRepo, RepoTab, Surface, TaskItem, TurnCard, TurnEdit, UsageBreakdown, UsageInfo, ContextCompaction, ContextPoint } from '../types'
 import { CORNER_SIZE, IMAGE_TOKEN, TMUX_GRAPHICS_FORMAT, bytesOf, cornerPixels, engineThumbnailsOf, graphicsOf, herdrGraphicsOn, imageNumber, pngSize, thumbnailSize, type Corner } from './images'
@@ -8,9 +8,9 @@ import { blockHeight, blocksCutAt, diffBlock, diffBlocks, diffPalette, diffRows,
 import type { DiffBlock, DiffLine, DiffPalette, DiffRow, Gap } from './diffview'
 import { commentContext, draftKey, isStale, lineRef, linesIn, pressBlock, pressLine, rangeLabel, rangeOf, rowOf, readSent, sentComments, type SentComment } from './comments'
 import type { LinePress } from './comments'
-import { agentOf, appendedParts, clipInput, computeRuns, fetchInput, isAgentTool, isFetchAgent, isPlanTool, shownCall, patchCall, placeCall, planOf, rowsOf, runsFrom, settledPatch, withPredicted } from './runs'
+import { agentOf, appendedParts, clipInput, computeRuns, fetchInput, isAgentTool, isFetchAgent, isPlanTool, keepOutputs, shownCall, patchCall, placeCall, planOf, rowsOf, settledPatch, withPredicted } from './runs'
 import type { CallPatch, PredictedCall, RunCursor } from './runs'
-import { activityOf, isProcess, scheduleLabel, syncBackground, agentDetailOf, applyNotices, backgroundTaskOf, dismissAgents, exitStatusOf, isLive, mergeAgents, modelLabel, orderAgents, outputFileOf, parseNotices, stepTokens, tailOf } from './agents'
+import { activityOf, earlierAgents, isProcess, scheduleLabel, syncBackground, agentDetailOf, applyNotices, backgroundTaskOf, dismissAgents, exitStatusOf, isLive, mergeAgents, modelLabel, orderAgents, outputFileOf, parseNotices, stepTokens, tailOf } from './agents'
 import { ago, clip, filterSessions, groupSessions, herdrPaneOf, isGroupFolded, liveSessionsOf, numbered, sessionOf } from './sessions'
 import { CARD_WAIT_TOOLS, PHONE_SEND_MS, PHONE_SENDS_READ, WAIT_REFUSED, answerOf, askNotice, isBridgedRecord, isPhoneSend, numberProblem, parseAskReply, parseQuestions, sessionPid, waitTool, waitedReply, waitingPath, waitingRecord, type PromptOrigin } from './ask'
 import type { AskReply } from './ask'
@@ -22,7 +22,7 @@ import type { ProcSample } from './activity'
 import { OMARCHY_COLORS, engineThemeMode, gray256, parseSurface, trustSurface } from './theme'
 import { CHART_CELLS, DOT_MS, MONITOR_DEPTH, MONITOR_POINTS, MONITOR_TICK, advanceSeries, areaRow, brailleLine, bucketMax, cpuTop, formatBytes, formatCpu, memTop, orderSessions, procStatOf, sessionFileOf } from './monitor'
 import type { MonitorSeries, MonitorSession, TreeSample } from './monitor'
-import { limitName, contextChipMode, meterLevel, resetIn, ring, showsChip, toBreakdown, toUsage, barRuns, cacheLine, cacheShares, chartColumns, chartRows, chartTop, columnOf, compactionPoints, hhmm, sparkline, splitOf, sumSplits, turnCosts } from './usage'
+import { limitName, contextChipMode, meterLevel, resetIn, ring, showsChip, toBreakdown, toUsage, barRuns, cacheLine, cacheShares, chartColumns, chartRows, chartTop, columnOf, compactionPoints, dayTime, sparkline, splitOf, sumSplits, turnCosts } from './usage'
 import type { BarPart, BarRun, ContextChipMode } from './usage'
 import { PR_FIELDS, THREADS_QUERY, checkPrompt, checkSummary, isLocalFailure, jobState, mergeAction, mergeLevel, mergeName, prChipParts, prNumber, prRef, prRepo, reviewName, shortStat, threadPrompt, toDiscussions, toJobs, toMr, toPr, toThreads, upstreamBranch } from './pr'
 import type { MergeAction, MergeResult, Ran } from './pr'
@@ -60,6 +60,7 @@ const MONITOR_PANE = 'desk-monitor'
 const DESK_PANES = new Set([PANE, SESSIONS_PANE, CONTEXT_PANE, PR_PANE, AGENTS_PANE, PREVIEW_PANE, ACTIVITY_PANE, MONITOR_PANE])
 // /desk-tasks 끝남 묶음을 접었는지(open 상태의 한 키).
 const DONE_FOLDED = 'tasks:doneFolded'
+const EARLIER_OPEN = 'tasks:earlierOpen'
 const PER_GROUP = 8
 // 줄 댓글 입력칸 높이, 질문 카드 직접 입력칸이 자랄 수 있는 줄 수.
 const COMMENT_ROWS = 3
@@ -77,15 +78,14 @@ const otherRepo = atom({ plugin: 'desk-look', key: 'otherRepo' } as const, null 
 const surface = atom({ plugin: 'desk-look', key: 'surface' } as const, null as Surface | null)
 // 답변·도구 행의 파일 경로를 누르면 엔진의 파일 보기가 열리는 작업 폴더(git 저장소이고 VS Code 밖일 때만, 엔진 2.1.335 조건). 아니면 null.
 const linkRoot = atom({ plugin: 'desk-look', key: 'linkRoot' } as const, null as string | null)
-// 도구 묶음은 호출 id 마다 그 행이 읽는 몫으로 나눠 둔다(rowsOf). 행은 자기 몫만 읽어, 바뀐 묶음의 행만 다시 그려진다.
-// 대화 전체를 한 값(runs)에 두었을 때는 쓸 때마다 화면의 모든 도구 행이 그 값을 통째로 다시 읽었다
-// (호출 330개 세션에서 쓰기 한 번에 행 22개 × 명령어 1,500만 개).
-const runRow = atom({ plugin: 'desk-look', key: 'runRow' } as const, null as RunRow | null)
+// 이번 턴의 도구 행마다 바뀐 횟수. 묶음의 내용은 모듈의 currentRuns 에 두고(이 플러그인만 쓴다), 엔진 상태에는 다시 그릴
+// 신호만 둔다: 내용까지 상태에 두면 행을 그릴 때마다 도구 출력이 엔진과 이쪽을 오가며 복사된다.
+const rowTick = atom({ plugin: 'desk-look', key: 'rowTick' } as const, 0)
+const openRow = atom({ plugin: 'desk-look', key: 'openRow' } as const, {} as Record<string, boolean>)
 const sessionEdits = atom({ plugin: 'desk-look', key: 'sessionEdits' } as const, [] as SessionEdit[])
 const EMPTY_RUNS: Runs = { firstOf: {}, calls: {} }
 // 설정 규칙·모드가 막아 돌지 않은 호출. 묶음 줄이 실패가 아니라 "not run" 으로 센다(isDenied 참고).
-const notRun = atom({ plugin: 'desk-look', key: 'notRun' } as const, {} as Record<string, true>)
-const images = atom({ plugin: 'desk-look', key: 'images' } as const, {} as Record<string, ImageInfo>)
+const notRun = atom({ plugin: 'desk-look', key: 'notRun' } as const, [] as string[])
 const graphics = atom({ plugin: 'desk-look', key: 'graphics' } as const, null as Graphics)
 // 엔진이 전체 화면에서 └ [Image #N] 줄에 썸네일을 직접 그리는 환경인지(engineThumbnailsOf). 그때는 말풍선 위 썸네일을 그리지 않는다.
 const engineThumbnails = atom({ plugin: 'desk-look', key: 'engineThumbnails' } as const, false)
@@ -93,8 +93,10 @@ const engineThumbnails = atom({ plugin: 'desk-look', key: 'engineThumbnails' } a
 // 모든 클라이언트가 한 화면을 같이 보므로, 붙어 있는 동안은 그림 없이 그린다.
 const herdrRemote = atom({ plugin: 'desk-look', key: 'herdrRemote' } as const, false)
 const pendingEdits = atom({ plugin: 'desk-look', key: 'pendingEdits' } as const, [] as TurnEdit[])
-const turnCards = atom({ plugin: 'desk-look', key: 'turnCards' } as const, [] as TurnCard[])
-// 이어 연 세션에 되돌릴 턴 끝 카드(2.1.333 lasts). turnCards 를 통째로 남기면 턴마다 모든 카드와 답변이 대화 기록에 다시 쓰이므로,
+// 턴 끝 카드와 그 답변 글도 모듈에 둔다(cards). 상태에 두었을 때는 턴 끝 줄 하나를 그릴 때마다 답변 60개가 통째로 복사됐다.
+const cardTick = atom({ plugin: 'desk-look', key: 'cardTick' } as const, 0)
+let cards: TurnCard[] = []
+// 이어 연 세션에 되돌릴 턴 끝 카드(2.1.333 lasts). 카드를 통째로 남기면 턴마다 모든 카드와 답변이 대화 기록에 다시 쓰이므로,
 // 칸(TURN_CARDS 개를 돌려 쓴다)마다 한 장씩, 답변 글 대신 지문만 남긴다. 엔진은 바뀐 칸만 턴마다 한 번 적는다(실측 600자쯤).
 const savedCards = atom({ plugin: 'desk-look', key: 'savedCards' } as const, null as SavedCard | null)
 let cardSeq = 0
@@ -226,6 +228,10 @@ const GATHER_SETTLE_MS = 150
 // /desk-update 가 답한 뒤 /reload-plugins 를 부르기까지(답 줄이 먼저 찍히게).
 const RELOAD_AFTER_MS = 300
 let ticker: Timer | null = null
+// 스피너가 그려지지 않은 채(턴이 끝났거나 카드가 떠서 비켰다) 이만큼 울리면 시계를 멈춘다.
+const IDLE_TICKS = 4
+let idleTicks = 0
+let tickCount = 0
 const THEME_POLL = 3000
 let themeWatch: Timer | null = null
 let spinnerSeen = 0
@@ -247,8 +253,21 @@ let predicted: PredictedCall[] = []
 // 비교하려고 상태를 다시 읽지도 않는다. 세션을 바꾸면 엔진이 상태를 비우니 refreshSessionState 가 함께 비운다.
 let currentRuns: Runs = EMPTY_RUNS
 const writtenRows = new Map<string, RunRow>()
+// 이번 턴에 생긴 호출. 그 행만 rowTick 을 구독한다: 지난 턴의 묶음은 더 바뀌지 않아, 굴릴 때마다 물어볼 것이 없다.
+const liveRows = new Set<string>()
+// 마지막에 구독하고 그린 행과 구독 없이 그린 행. 묶음이 바뀌면 앞의 것은 신호로 그 행만 다시 그리고, 뒤의 것이 바뀌는 드문 때
+// (기록을 다시 읽어 지난 묶음이 달라졌을 때)만 모두 다시 그린다. 그린 적 없는 행은 그릴 때 새 묶음을 본다.
+// 세션이 시작될 때 비우지 않는다: 이어 연 대화의 행은 session.start 보다 먼저 그려져 묶음을 기다린다.
+const watchedRows = new Set<string>()
+const settledRows = new Set<string>()
+let rowSeq = 0
+// 막혀 돌지 않은 호출. 기록을 다시 읽어도 이 표시는 기록에 없으므로 따로 둔다.
+const notRunIds = new Set<string>()
+const NOT_RUN_KEPT = 200
 let writtenEdits: SessionEdit[] | null = null
 let refreshSeq = 0
+// 이 세션을 다시 열기 전에 돈 에이전트를 기록에서 되살렸는지.
+let isPastRead = false
 // 메인 턴 동안은 기록 전체를 다시 읽지 않는다(긴 세션에서 한 번에 명령어 9,000만 개, 호출 하나에 두 번이었다).
 // 스트림이 예측한 호출에 기록의 입력과 tool.call 의 결과를 붙이고, 설명 글은 붙는 메시지로 더한다. 턴 끝에 기록으로 다시 맞춘다.
 // turnPatches: 이번 턴에 끝난 호출의 결과. 턴 도중 기록을 다시 읽었는데 결과가 아직 기록에 없으면 이것을 덮는다.
@@ -767,12 +786,14 @@ export function fitView(view: DiffView): DiffView {
 const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
 // 컨텍스트 칩의 숫자: 인자 없는 usage() 는 상태 줄의 값이라 공짜다. 턴이 끝날 때마다 다시 읽는다.
-// 메인 턴이 끝나서 읽을 때(ended)는 읽은 값을 세션 흐름에 한 점 더한다.
-async function refreshUsage($: EngineInterface, ended?: { usage?: ModelUsage }) {
+// 메인 턴이 끝나서 읽을 때(ended)는 읽은 값을 세션 흐름에 한 점 더하고 그 점을 돌려준다.
+async function refreshUsage($: EngineInterface, ended?: { usage?: ModelUsage }): Promise<ContextPoint | null> {
   const [raw, now] = await Promise.all([$.session.usage(), $.clock.now()])
   const next = toUsage(raw, now)
-  if (ended) contextPoints = [...contextPoints, { at: now, tokens: next.tokens, percent: next.percent, costUsd: next.costUsd, turn: splitOf(ended.usage) }].slice(-CONTEXT_POINTS)
+  const point = ended ? { at: now, tokens: next.tokens, percent: next.percent, costUsd: next.costUsd, turn: splitOf(ended.usage) } : null
+  if (point) contextPoints = [...contextPoints, point].slice(-CONTEXT_POINTS)
   if (!sameJson({ ...(await read($, usage)), at: 0 }, { ...next, at: 0 })) await update($, usage, () => next)
+  return point
 }
 
 // 패널을 열 때만 항목별 내역을 계산한다. summary 는 로컬 추정이라 API 요청이 없다(full 은 도구마다 요청).
@@ -948,7 +969,9 @@ function sessionFlow(els: Els, live: UsageInfo | null, detail: UsageBreakdown | 
   const guide = compactPercent !== null && compactPercent <= top ? compactPercent : null
   const levelColor = { muted: COLORS.clay, warning: COLORS.warning, danger: COLORS.danger, fill: COLORS.border, guide: COLORS.border, empty: null } as const
   const markerLine = marks.length > 0 ? chart.map((_, column) => (marks.some(index => columnOf(index, points.length, width) === column) ? '▲' : ' ')).join('') : null
-  const timeLine = first && last && points.length > 1 ? hhmm(first.at) + ' '.repeat(Math.max(1, width - 10)) + hhmm(last.at) : null
+  const today = live?.at ?? last?.at ?? 0
+  const [since, until] = [first ? dayTime(first.at, today) : '', last ? dayTime(last.at, today) : '']
+  const timeLine = points.length > 1 ? since + ' '.repeat(Math.max(1, width - since.length - until.length)) + until : null
   const turns = points.flatMap(point => (point.turn ? [point.turn] : []))
   const lastTurn = turns[turns.length - 1]
   const lastShare = lastTurn ? cacheShares(lastTurn) : null
@@ -960,7 +983,7 @@ function sessionFlow(els: Els, live: UsageInfo | null, detail: UsageBreakdown | 
   return (
     <Box flexDirection="column" rowGap={1}>
       <Box flexDirection="column">
-        <Text color={COLORS.muted}>{first ? [T.sessionFlow(hhmm(first.at), points.length), marks.length > 0 ? T.compactions(marks.length) : null].filter(Boolean).join(' · ') : T.flowEmpty}</Text>
+        <Text color={COLORS.muted}>{first ? [T.sessionFlow(since, points.length), marks.length > 0 ? T.compactions(marks.length) : null].filter(Boolean).join(' · ') : T.flowEmpty}</Text>
         {first &&
           chartRows(chart, CHART_ROWS, top, guide).map((runs, row) => (
             <Text key={`flow-row-${row}`}>
@@ -1114,8 +1137,8 @@ const namedFiles = new Map<string, boolean>()
 const NAMED_FILES = 500
 const NAMES_PER_TEXT = 40
 
-async function linkable($: EngineInterface, root: string, text: string) {
-  const unknown = codeNames(text).slice(0, NAMES_PER_TEXT).filter(name => !namedFiles.has(`${root}/${name}`))
+async function linkable($: EngineInterface, root: string, names: string[]) {
+  const unknown = names.slice(0, NAMES_PER_TEXT).filter(name => !namedFiles.has(`${root}/${name}`))
   if (unknown.length === 0) return
   if (namedFiles.size > NAMED_FILES) namedFiles.clear()
   await Promise.all(unknown.map(async name => namedFiles.set(`${root}/${name}`, await $.fs.stat(`${root}/${name}`).then(stat => stat.kind === 'file', () => false))))
@@ -1123,30 +1146,95 @@ async function linkable($: EngineInterface, root: string, text: string) {
 
 const hrefIn = (root: string) => (path: string, line?: string) => (path.includes('/') || namedFiles.get(`${root}/${path}`) === true ? fileUrl(root, path, line) : null)
 
+// 답변 밖의 글(계획, 에이전트의 보고와 대화)의 파일 경로도 답변처럼 누르면 열리게. 이 글들은 비동기 읽기 없이 그리니,
+// / 없는 이름은 답변에서 이미 확인한 파일만 건다.
+const linked = () => (linkBase !== null && isWide ? { fileHref: hrefIn(linkBase) } : {})
+
+// 대화의 행이 쓰는 환경값: 바탕 면, 링크 기준 폴더, 그림 방식. 거의 바뀌지 않는데 행을 그릴 때마다 엔진에 물으면
+// 읽기 하나하나가 왕복이라 굴리기 비용의 큰 몫이 된다. 모듈에 둔 사본을 쓰고, 바뀌면 모두 다시 그리게 한다.
+// 플러그인을 막 올려 사본이 없으면 상태에 남은 값을 한 번 읽는다. 읽는 사이에 바뀌었으면(lookSeq) 그 값은 두지 않는다.
+type RowLook = { face: Surface | null; root: string | null; kind: Graphics; byEngine: boolean; remote: boolean }
+let rowLook: RowLook | null = null
+let lookSeq = 0
+
+async function readLook($: EngineInterface): Promise<RowLook> {
+  const seq = lookSeq
+  const [face, root, kind, byEngine, remote] = await Promise.all([read($, surface), read($, linkRoot), read($, graphics), read($, engineThumbnails), read($, herdrRemote)])
+  const look = { face, root, kind, byEngine, remote }
+  if (seq === lookSeq) rowLook = look
+  return look
+}
+
+function setLook($: EngineInterface, change: Partial<RowLook>) {
+  lookSeq++
+  if (rowLook === null || sameValue(rowLook, { ...rowLook, ...change })) return
+  rowLook = { ...rowLook, ...change }
+  $.ui.invalidate('ui.render')
+}
+
+// 지난 세션에 정해진 바탕 면·그림 방식과 링크를 건 폴더들. 다음 세션에도 같을 때가 대부분이라 첫 화면은 이것으로 그리고,
+// 다시 재 보니 다르면 그때 고쳐 그린다(setLook).
+type SavedLook = Pick<RowLook, 'face' | 'kind' | 'byEngine'> & { roots: string[] }
+const LOOK_ROOTS = 30
+
+async function recallLook($: EngineInterface) {
+  const look = rowLook ?? (await readLook($))
+  // 플러그인만 다시 올렸으면 상태에 남은 값이 맞다.
+  if (look.face !== null || look.root !== null || look.kind !== null) return
+  const seq = lookSeq
+  const [saved, cwd] = await Promise.all([$.store.get('look') as Promise<SavedLook | undefined>, $.session.cwd()])
+  if (!saved || seq !== lookSeq) return
+  linkBase = saved.roots.includes(cwd) ? cwd : null
+  rowLook = { ...look, face: saved.face, kind: saved.kind, byEngine: saved.byEngine, root: linkBase }
+}
+
+async function saveLook($: EngineInterface) {
+  const [{ face, root, kind, byEngine }, saved, cwd] = await Promise.all([readLook($), $.store.get('look') as Promise<SavedLook | undefined>, $.session.cwd()])
+  const known = saved?.roots ?? []
+  const roots = root === null ? known.filter(path => path !== cwd) : known.includes(root) ? known : [...known, root].slice(-LOOK_ROOTS)
+  const next: SavedLook = { face, kind, byEngine, roots }
+  if (!sameValue(saved, next)) await $.store.set('look', next)
+}
+
+// 이어 연 대화의 행은 session.start 보다 먼저 그려진다(실측 0.1초 앞). 묶음·카드·바탕 면을 모르는 채 그렸다가 고쳐 그리면 묶음이
+// 풀린 모습이 잠깐 보이고 행마다 두세 번 그리게 된다. 그래서 첫 행이 읽기 시작하고 나머지 행도 함께 기다린다. 늦으면 그냥 그린다.
+const READY_MS = 250
+let isReady = false
+let readying: Promise<unknown> | null = null
+
+async function ready($: EngineInterface) {
+  readying ??= Promise.race([Promise.all([glanceHistory($), recallLook($)]), $.clock.sleep(READY_MS)]).catch(() => undefined)
+  await readying
+  isReady = true
+}
+
+// 그리기 훅의 $ 로는 상태를 쓸 수 없어(엔진이 막는다) 모듈에만 둔다. 상태는 곧 오는 session.start 가 기록을 다시 읽어 채운다(refreshRuns).
+async function glanceHistory($: EngineInterface) {
+  if (currentRuns !== EMPTY_RUNS) return
+  const [messages] = await Promise.all([$.session.messages(), readSavedCards($), readNotRun($)])
+  if (isReady || currentRuns !== EMPTY_RUNS) return
+  if (cards.length === 0) cards = cardsIn(messages)
+  currentRuns = runsIn(messages)
+  for (const [id, row] of rowsOf(currentRuns)) writtenRows.set(id, row)
+}
+
 // 답변마다 마지막으로 만든 그림. 대화를 굴리면 엔진이 화면에 드나드는 답변의 훅을 몇 번씩 다시 부르는데(160칸에 답변마다 10번쯤),
 // 플러그인 코드는 JIT 없이 돌아(2.1.339) 40줄 답변 하나에 2ms 쯤 든다. 글 길이 합계로 자르고, 다시 쓴 것은 맨 뒤로 옮긴다.
 // 스트리밍 중의 글은 조각마다 달라 다시 쓸 일이 없으니 턴이 도는 동안은 두지 않는다.
-const replies = new Map<string, { key: string; tree: JSX.Element }>()
+type KeptReply = { key: string; names: string[]; tree: JSX.Element }
+const replies = new Map<string, KeptReply>()
 const REPLY_CHARS = 200_000
 let replyChars = 0
 
-function keptReply(text: string, key: string, isAborted: () => boolean, draw: () => JSX.Element): JSX.Element {
-  const kept = replies.get(text)
-  if (kept) {
-    replies.delete(text)
-    replyChars -= text.length
-  }
-  const tree = kept?.key === key ? kept.tree : draw()
-  // 버려진 그리기의 $ 는 호출이 취소되므로 그 $ 를 쥔 copy 버튼이 든 그림은 남기지 않는다(jumps.tsx keptTree 와 같다).
-  if (isAborted() || (inTurn && !kept)) return tree
-  replies.set(text, { key, tree })
+function keepReply(text: string, kept: KeptReply) {
+  if (replies.delete(text)) replyChars -= text.length
+  replies.set(text, kept)
   replyChars += text.length
   for (const old of replies.keys()) {
     if (replyChars <= REPLY_CHARS || replies.size === 1) break
     replies.delete(old)
     replyChars -= old.length
   }
-  return tree
 }
 
 async function refreshLinkRoot($: EngineInterface, isRepo: boolean) {
@@ -1154,6 +1242,7 @@ async function refreshLinkRoot($: EngineInterface, isRepo: boolean) {
   const next = isRepo && program !== 'vscode' ? cwd : null
   linkBase = next
   if ((await read($, linkRoot)) !== next) await update($, linkRoot, () => next)
+  setLook($, { root: next })
 }
 
 // 한 저장소의 커밋 안 한 변경을 git 에 묻는다. dir 이 없으면 이 세션의 폴더. 저장소가 아니면 null.
@@ -1190,7 +1279,7 @@ const changedFiles = (read: { tracked: string; fresh: string[] }) => fitDiffs([[
 
 async function refreshDiff($: EngineInterface) {
   const changes = await readChanges($)
-  void refreshLinkRoot($, changes !== null).catch(() => undefined)
+  await refreshLinkRoot($, changes !== null).catch(() => undefined)
   if (changes === null) {
     diffRead = null
     const cwd = await $.session.cwd()
@@ -1218,6 +1307,27 @@ async function refreshDiff($: EngineInterface) {
   })()
   diffRead = { raw, written: writing.then(() => true, () => false) }
   await writing
+}
+
+// 도구가 끝난 뒤의 다시 읽기. 한 메시지의 편집 여럿이 잇따라 끝나면 git 을 겹쳐 띄우지 않고, 도는 것이 끝난 뒤 한 번만 더 읽는다.
+// 다시 읽기는 마지막에 부른 쪽의 $ 로 한다: 앞의 호출이 중단됐으면 그 $ 로는 아무것도 읽지 못한다.
+let isDiffRunning = false
+let readDiffAgain: (() => void) | null = null
+
+function refreshDiffSoon($: EngineInterface) {
+  if (isDiffRunning) {
+    readDiffAgain = () => refreshDiffSoon($)
+    return
+  }
+  isDiffRunning = true
+  void refreshDiff($)
+    .catch(() => undefined)
+    .then(() => {
+      isDiffRunning = false
+      const again = readDiffAgain
+      readDiffAgain = null
+      again?.()
+    })
 }
 
 // 고른 다른 저장소의 변경. 같은 것을 읽었으면 다시 적지 않는다(적으면 패널이 다시 그려진다).
@@ -1376,7 +1486,7 @@ async function loadPreview($: EngineInterface, asked: string): Promise<PreviewFi
 
 // 답변은 그 턴의 카드에서 읽는다. 카드가 밀려났어도(TURN_CARDS) 패널에 펼쳐 둔 답변이면 그대로 쓴다.
 async function readAnswer($: EngineInterface, path: string, shown: PreviewFile | null): Promise<PreviewFile> {
-  const text = (await read($, turnCards)).findLast(card => answerPath(card.durationMs) === path)?.text
+  const text = cards.findLast(card => answerPath(card.durationMs) === path)?.text
   if (text) return { path, text }
   return shown?.path === path ? shown : { path, text: '', error: T.answerGone }
 }
@@ -1713,14 +1823,12 @@ async function restoreScroll($: EngineInterface, id: string, offset: number) {
     for (let tries = 0; tries < 8 && restoreOffsets.has(id); tries++) {
       for (const to of ['end', 'start'] as const) {
         if (!restoreOffsets.has(id)) break
-        // 되풀이마다 scrollPane 으로 모든 그림을 다시 그리지 않고, 끝나면 한 번만(finally)
-        await $.ui.scroll({ to, in: id }).catch(() => undefined)
+        await scrollPane($, { to, in: id })
       }
       if (restoreOffsets.has(id)) await $.clock.sleep(100).catch(() => undefined)
     }
   } finally {
     restoreOffsets.delete(id)
-    $.ui.invalidate('ui.render')
   }
 }
 
@@ -2059,18 +2167,27 @@ async function foldCommits($: EngineInterface) {
   await update($, diffView, previous => fitView({ ...previous, commitFiles: files }))
 }
 
+// 바탕 면을 정하는 것들. 3초마다 보므로(THEME_POLL) 지난번과 같으면 거기서 끝낸다. 환경 변수는 바뀌지 않으니 한 번만 읽는다.
+let surfaceSeen: unknown[] | null = null
+let surfaceEnv: { home?: string; colorterm?: string; tmux?: string } | null = null
+
 async function refreshSurface($: EngineInterface) {
-  const home = await $.env.get('HOME')
-  const toml = home ? await $.fs.read(`${home}/${OMARCHY_COLORS}`).catch(() => null) : null
-  const parsed = toml === null ? null : parseSurface(toml)
-  const [colorterm, tmux, rows, remote] = await Promise.all([
-    $.env.get('COLORTERM').catch(() => undefined),
-    $.env.get('TMUX').catch(() => undefined),
-    $.config.list().catch(() => []),
+  if (surfaceEnv === null) {
+    const [home, colorterm, tmux] = await Promise.all([$.env.get('HOME'), $.env.get('COLORTERM').catch(() => undefined), $.env.get('TMUX').catch(() => undefined)])
+    surfaceEnv = { home, colorterm, tmux }
+  }
+  const { home, colorterm, tmux } = surfaceEnv
+  // 테마는 설정에서 그 키만 읽는다: $.config.list() 는 /config 의 줄마다 묻고 답해(53줄) 쉬는 동안 비용의 절반이었다. 없으면 엔진 기본은 dark.
+  const [toml, theme, remote] = await Promise.all([
+    home ? $.fs.read(`${home}/${OMARCHY_COLORS}`).catch(() => null) : null,
+    $.settings.read({ key: 'theme' }).then(value => value ?? 'dark', () => null),
     read($, herdrRemote),
   ])
+  const seen = [toml, theme, remote]
+  if (surfaceSeen && sameValue(surfaceSeen, seen)) return
+  const parsed = toml === null ? null : parseSurface(toml)
   const truecolor = isTruecolor({ COLORTERM: colorterm, TMUX: tmux })
-  const engine = engineThemeMode(rows.find(row => row.key === 'theme')?.value)
+  const engine = engineThemeMode(theme)
   // 말풍선·아래턱·코드 바탕·모드 알약·패널 바탕·diff 색이 모두 이 값을 쓰므로, 터미널과 어긋나는지 여기서 한 번 가린다.
   const trusted = trustSurface(parsed, engine, remote)
   // 256색(tmux 안)에서는 말풍선·패널 회색을 팔레트의 회색으로: 섞은 색은 엔진이 색 큐브로 줄여 어두운 테마에서 #5f5f5f 로 밝아진다.
@@ -2080,8 +2197,12 @@ async function refreshSurface($: EngineInterface) {
       ? { mode: trusted.mode, background: trusted.background, bubble: gray256(trusted.bubble), ...(trusted.pane ? { pane: gray256(trusted.pane) } : {}) }
       : trusted
   diffColors = next ? diffPalette(next.mode, next.background, COLORS.muted, truecolor) : null
-  if (!sameJson(await read($, surface), next)) {
-    await update($, surface, () => next)
+  const isSame = sameJson(await read($, surface), next)
+  if (!isSame) await update($, surface, () => next)
+  surfaceSeen = seen
+  // 지난 세션 것으로 그려 둔 행(recallLook)이 있으면 상태가 그대로여도 다를 수 있다.
+  setLook($, { face: next })
+  if (!isSame) {
     // 패널 바탕은 ui.open 때 정해져 면이 바뀌어도(테마를 바꾸거나, 리로드 뒤 남은 옛 값을 다시 가려도) 따라오지 않는다.
     // 열린 패널을 같은 id·제목으로 다시 열어 새 바탕을 준다. focus 를 주지 않아 앞에 선 패널과 키보드는 그대로다.
     const look = await paneLook($)
@@ -2163,9 +2284,10 @@ async function refreshGraphics($: EngineInterface) {
   }
   const kind = graphicsOf(env, herdr, tmux)
   await update($, graphics, () => kind)
-  await update($, engineThumbnails, () => engineThumbnailsOf(env, kind))
+  const byEngine = engineThumbnailsOf(env, kind)
+  await update($, engineThumbnails, () => byEngine)
+  setLook($, { kind, byEngine })
   inHerdr = HERDR_ENV === '1'
-  await update($, graphics, () => graphicsOf(env, herdr, tmux))
   await refreshHerdrRemote($)
 }
 
@@ -2190,6 +2312,7 @@ async function refreshHerdrRemote($: EngineInterface) {
   herdrSeen = clients ? { clients, remote } : null
   if ((await read($, herdrRemote)) === remote) return
   await update($, herdrRemote, () => remote)
+  setLook($, { remote })
   // 원격이 붙거나 떨어지면 바탕 면도 다시 가린다.
   await refreshSurface($)
 }
@@ -2212,14 +2335,21 @@ async function readHerdrConfig($: EngineInterface): Promise<string> {
   return base ? $.fs.read(`${base}/herdr/config.toml`).catch(() => '') : ''
 }
 
+// 이미지가 붙은 글인지. 폴더는 이런 글을 보냈을 때와, 세션이 시작됐거나 바뀐 뒤 이런 말풍선을 처음 그릴 때(imagesNow 가 null)만
+// 훑는다: 메시지가 붙을 때마다 훑으면 임시 폴더의 프로젝트 수만큼 묻는다. 목록은 말풍선만 보니 상태에 두지 않는다.
+const hasImage = (text: string) => text.includes('[Image #')
+let imagesNow: Record<string, ImageInfo> | null = null
+
 async function refreshImages($: EngineInterface) {
-  const next = await listImages($).catch(() => ({}))
-  if (!sameJson(await read($, images), next)) await update($, images, () => next)
+  const next = await listImages($)
+  if (sameValue(imagesNow, next)) return
+  imagesNow = next
+  $.ui.invalidate('ui.render')
 }
 
-// 이 세션의 images 폴더(/tmp/claude-<uid>/<프로젝트>/<세션>/images). 찾으면 기억한다: 프롬프트마다 다시 훑지 않게.
+// 이 세션의 images 폴더(/tmp/claude-<uid>/<프로젝트>/<세션>/images). 찾으면 그 세션 동안 기억한다: 프롬프트마다 다시 훑지 않게.
 let userId: string | null = null
-let imagesDir: string | null = null
+let imagesDir: { sessionId: string; dir: string } | null = null
 // 같은 그림(경로·수정 시각)은 PNG 머리를 다시 읽지 않는다.
 const imageSizes = new Map<string, { width: number; height: number } | null>()
 // iTerm2 와 tmux 안의 kitty 는 파일 이름을 그리지 않아 PNG 바이트(base64)를 넘긴다. Image 가 받는 2 MiB 를 넘으면 null(글자로 둔다).
@@ -2244,14 +2374,16 @@ async function findTempRoot($: EngineInterface): Promise<string | null> {
 }
 
 async function findImagesDir($: EngineInterface): Promise<string | null> {
-  if (imagesDir !== null) return imagesDir
+  const sessionId = await $.session.id()
+  if (imagesDir?.sessionId === sessionId) return imagesDir.dir
   const root = await findTempRoot($)
   if (root === null) return null
-  const sessionId = await $.session.id()
   for (const project of await $.fs.list(root).catch(() => [])) {
     if (project.kind !== 'dir') continue
     const dir = `${root}/${project.name}/${sessionId}/images`
-    if (await $.fs.exists(dir).catch(() => false)) return (imagesDir = dir)
+    if (!(await $.fs.exists(dir).catch(() => false))) continue
+    imagesDir = { sessionId, dir }
+    return dir
   }
   return null
 }
@@ -2276,35 +2408,44 @@ async function listImages($: EngineInterface): Promise<Record<string, ImageInfo>
   return found
 }
 
-// 세션마다 비워지는 상태를 다시 채운다: 세션이 시작될 때(플러그인을 다시 올릴 때 포함)와 창 안에서 다른 세션으로 넘어간 뒤.
-function refreshSessionState($: EngineInterface, showPr: boolean) {
+// 세션마다 비워지는 상태를 다시 채운다: 세션이 시작될 때(플러그인을 다시 올릴 때 포함)와 창 안에서 다른 세션으로 넘어간 뒤(isMoved).
+function refreshSessionState($: EngineInterface, showPr: boolean, isMoved: boolean) {
   sentWaiting.length = 0
   contextPoints = []
   contextCompactions = []
-  // 세션이 바뀌면 atom 이 비워진다: 같은 diff 라도 다시 적는다.
+  // 세션이 바뀌면 atom 이 비워진다: 같은 diff·바탕 면이라도 다시 적는다.
   diffRead = null
-  void refreshDiff($).catch(() => undefined)
+  surfaceSeen = null
+  void Promise.all([refreshDiff($), refreshSurface($), refreshGraphics($)])
+    .then(() => saveLook($))
+    .catch(() => undefined)
   void refreshUsage($).catch(() => undefined)
   if (showPr) void refreshPr($, false).catch(() => undefined)
-  void refreshSurface($).catch(() => undefined)
-  // 다른 세션의 예측이 섞이지 않게 비우고 다시 읽는다.
-  runCursor = null
-  predicted = []
-  currentRuns = EMPTY_RUNS
-  writtenRows.clear()
-  writtenEdits = null
-  inTurn = false
-  narration = null
-  turnPatches.clear()
-  cardSeq = 0
-  restoring = []
-  void readSavedCards($)
+  if (isMoved) {
+    // 다른 세션의 예측이 섞이지 않게 비우고 다시 읽는다.
+    runCursor = null
+    predicted = []
+    currentRuns = EMPTY_RUNS
+    writtenRows.clear()
+    liveRows.clear()
+    notRunIds.clear()
+    cards = []
+    agentsNow = null
+    writtenEdits = null
+    inTurn = false
+    narration = null
+    turnPatches.clear()
+    cardSeq = 0
+    restoring = []
+    imagesNow = null
+    isPastRead = false
+  }
+  void Promise.all([readSavedCards($), readNotRun($)])
     .catch(() => undefined)
     .then(() => refreshRuns($))
     .catch(() => undefined)
-  void refreshImages($).catch(() => undefined)
+    .then(() => (isReady = true))
   void refreshAgents($).catch(() => undefined)
-  void refreshGraphics($).catch(() => undefined)
   void refreshOpenSessions($).catch(() => undefined)
   void update($, lang, () => currentLang()).catch(() => undefined)
   const origin = lastPromptOrigin
@@ -2499,19 +2640,29 @@ async function readSavedCards($: EngineInterface) {
   cardSeq = Math.max(-1, ...restoring.map(card => card.seq)) + 1
 }
 
-async function refreshRuns($: EngineInterface) {
-  // 겹쳐 부르면 가장 늦게 시작한 것만 쓴다: 먼저 읽은 기록이 나중에 끝나 새 값을 덮지 않게.
-  const seq = ++refreshSeq
-  const messages = await $.session.messages()
-  if (seq !== refreshSeq) return
-  if (restoring.length > 0) {
-    const back = restoredCards(restoring, messages.flatMap(message => (message.role === 'assistant' ? [message.text] : [])))
-    restoring = []
-    // 플러그인만 다시 올렸으면 카드가 그대로 있다.
-    await update($, turnCards, cards => (cards.length > 0 ? cards : back))
-  }
+// 카드가 생겼다: 아직 카드 없이 그려진 턴 끝 줄(cardTick 을 구독한다)만 다시 그려진다.
+function showCards($: EngineInterface, next: TurnCard[]) {
+  cards = next.slice(-TURN_CARDS)
+  return update($, cardTick, count => count + 1)
+}
+
+async function readNotRun($: EngineInterface) {
+  for (const id of await read($, notRun)) notRunIds.add(id)
+}
+
+// 막힌 호출의 표시는 대화와 함께 남긴다(2.1.333 lasts): 이어 연 세션에서도 실패가 아니라 not run 으로 보이게.
+function keepNotRun($: EngineInterface, id: string) {
+  notRunIds.add(id)
+  return update($, notRun, () => [...notRunIds].slice(-NOT_RUN_KEPT), { lasts: 'transcript' })
+}
+
+// 되돌릴 카드(restoring)에 대화 기록의 답변 글을 되붙인 것.
+const cardsIn = (messages: ReadonlyArray<SessionMessage>) => restoredCards(restoring, messages.flatMap(message => (message.role === 'assistant' ? [message.text] : [])))
+
+// 대화 기록의 도구 묶음. 기록보다 앞선 것(스트림에서 막 온 호출, tool.call 이 준 결과)과 기록에 없는 것(막힌 표시)을 얹는다.
+function runsIn(messages: ReadonlyArray<SessionMessage>): Runs {
   // 이 읽기보다 늦게 스트림에서 온 호출은 아직 기록에 없다: 지우지 않고 예측 자리에 둔다.
-  const computed = computeRuns(messages)
+  const computed = keepOutputs(computeRuns(messages), currentRuns)
   predicted = predicted.filter(item => computed.firstOf[item.call.tool_use_id] === undefined)
   let next = withPredicted(computed, predicted)
   // 결과가 아직 기록에 붙지 않은 호출은 tool.call 이 준 결과를 둔다.
@@ -2519,7 +2670,26 @@ async function refreshRuns($: EngineInterface) {
     const call = next.calls[next.firstOf[id] ?? '']?.find(item => item.tool_use_id === id)
     if (call?.isRunning) next = patchCall(next, id, patch) ?? next
   }
-  await writeRuns($, next)
+  for (const id of notRunIds) next = patchCall(next, id, { isNotRun: true }) ?? next
+  return next
+}
+
+async function refreshRuns($: EngineInterface) {
+  // 겹쳐 부르면 가장 늦게 시작한 것만 쓴다: 먼저 읽은 기록이 나중에 끝나 새 값을 덮지 않게.
+  const seq = ++refreshSeq
+  const messages = await $.session.messages()
+  if (seq !== refreshSeq) return
+  const back = cards.length === 0 && restoring.length > 0 ? cardsIn(messages) : []
+  if (contextPoints.length === 0) contextPoints = restoring.sort((a, b) => a.seq - b.seq).flatMap(card => card.flow ?? [])
+  restoring = []
+  if (back.length > 0) await showCards($, back)
+  if (!isPastRead) {
+    isPastRead = true
+    // 이미 아는 작업(플러그인만 다시 올렸을 때)은 그 기록이 맞다.
+    const past = earlierAgents(messages)
+    if (Object.keys(past).length > 0) await updateAgents($, records => ({ ...past, ...records }))
+  }
+  await writeRuns($, runsIn(messages))
   // 이번 턴에 모델이 쓴 가장 늦은 설명 글: 할 일 도구가 없을 때 진행 띠 윗줄의 단계.
   narration = turnNarration(messages)
   await applyNarration($)
@@ -2589,26 +2759,35 @@ async function foldAppended($: EngineInterface, message: { type: string; content
   return patchRuns($, running.map(result => [result.id, settledPatch(undefined, result.text, result.isError)] as const))
 }
 
-// 바뀐 행 몫만 쓴다: 그 몫을 읽어 그린 행만 다시 그려진다. 편집 목록은 편집 호출이 든 묶음이 바뀔 때만 다시 모은다.
+// 바뀐 행만 다시 그리게 한다. 편집 목록은 편집 호출이 든 묶음이 바뀔 때만 다시 모은다.
 // heads 를 주면 그 묶음들만 본다(호출 하나를 고친 때): 긴 대화에서는 도구를 부를 때마다 지난 묶음 수백 개를 다시 견주게 된다.
 async function writeRuns($: EngineInterface, next: Runs, heads?: ReadonlySet<string>) {
   currentRuns = next
   const rows: Map<string, RunRow> = heads ? new Map([...heads].map(id => [id, { first: id, calls: next.calls[id] ?? [] }])) : rowsOf(next)
-  const writes: Promise<unknown>[] = []
+  const ticks: string[] = []
+  let isAll = false
   let editsChanged = writtenEdits === null
+  const changed = (id: string) => {
+    if (settledRows.has(id)) isAll = true
+    else if (watchedRows.has(id)) ticks.push(id)
+  }
   for (const [id, row] of rows) {
     // 고치지 않은 묶음은 호출 배열이 그대로라 === 로 끝난다.
-    if (sameValue(writtenRows.get(id), row)) continue
+    const known = writtenRows.get(id)
+    if (sameValue(known, row)) continue
     writtenRows.set(id, row)
     if (row.calls?.some(call => FILE_EDITING.has(call.tool))) editsChanged = true
-    writes.push($.state.set({ plugin: 'desk-look', key: 'runRow', id }, row).catch(() => writtenRows.delete(id)))
+    if (inTurn && known === undefined) liveRows.add(id)
+    changed(id)
   }
   for (const id of heads ? [] : [...writtenRows.keys()]) {
     if (rows.has(id)) continue
     writtenRows.delete(id)
     editsChanged = true
-    writes.push($.state.set({ plugin: 'desk-look', key: 'runRow', id }, null).catch(() => undefined))
+    changed(id)
   }
+  const writes: Promise<unknown>[] = ticks.map(id => $.state.set({ plugin: 'desk-look', key: 'rowTick', id }, ++rowSeq).catch(() => undefined))
+  if (isAll) $.ui.invalidate('ui.render')
   if (editsChanged) {
     const edits = sessionEditsOf(next)
     if (!sameValue(writtenEdits, edits)) {
@@ -2619,15 +2798,37 @@ async function writeRuns($: EngineInterface, next: Runs, heads?: ReadonlySet<str
   await Promise.all(writes)
 }
 
-// 행이 맡은 호출들의 묶음 몫을 읽는다: 첫 호출의 몫과, 그 묶음의 첫 호출이 다른 호출이면(행이 그 호출도 맡았거나
-// withHead) 그 몫까지. 읽은 몫만 구독하니 다른 묶음이 바뀌어도 이 행은 다시 그려지지 않는다.
-async function rowRuns($: EngineInterface, ids: ReadonlyArray<string>, withHead = false): Promise<Runs> {
+// 도구 행이 그릴 묶음을 currentRuns 에서 보기 전에: 이번 턴의 행이거나 아직 묶음을 모르는 호출이면 바뀔 때 다시 그리게 구독한다.
+// 첫 호출의 신호와, 그 묶음의 첫 호출이 이 행이 맡은 다른 호출이면 그 신호까지(묶음의 내용이 바뀌면 첫 호출만 신호를 낸다).
+async function watchRow($: EngineInterface, ids: ReadonlyArray<string>) {
   const id = ids[0]
-  if (id === undefined) return EMPTY_RUNS
-  const own = await read($, memberOf(runRow, { requestId: id }))
-  if (!own || own.first === id || !(withHead || ids.includes(own.first))) return runsFrom([[id, own]])
-  const head = await read($, memberOf(runRow, { requestId: own.first }))
-  return runsFrom([[id, own], [own.first, head]])
+  if (id === undefined) return
+  const watch = async (call: string) => {
+    if (!liveRows.has(call) && currentRuns.firstOf[call] !== undefined) {
+      watchedRows.delete(call)
+      settledRows.add(call)
+      return
+    }
+    watchedRows.add(call)
+    await read($, memberOf(rowTick, { requestId: call }))
+  }
+  await watch(id)
+  const head = currentRuns.firstOf[id]
+  if (head !== undefined && head !== id && ids.includes(head)) await watch(head)
+}
+
+const callOf = (id: string | undefined) => (id === undefined ? undefined : currentRuns.calls[currentRuns.firstOf[id] ?? '']?.find(call => call.tool_use_id === id))
+
+// 행 안에서 펴고 접은 것. 행은 제 것 하나만 읽어, 하나를 펴도 다른 행은 다시 그려지지 않는다.
+type Folds = { state: Readonly<Record<string, boolean>>; toggle: (key: string, shown?: boolean) => void }
+
+function toggleRow($: EngineInterface, row: string, key: string, shown?: boolean) {
+  return update($, memberOf(openRow, { requestId: row }), state => ({ ...state, [key]: !(state[key] ?? shown ?? false) }))
+}
+
+async function rowFolds($: EngineInterface, row: string): Promise<Folds> {
+  const state = await read($, memberOf(openRow, { requestId: row }))
+  return { state, toggle: (key, shown) => void toggleRow($, row, key, shown).catch(() => undefined) }
 }
 
 export function taskSinceOf(list: ReadonlyArray<TaskItem>, since: Record<string, number>, now: number): Record<string, number> {
@@ -2821,12 +3022,9 @@ function paneJumps($: EngineInterface, els: Els, e: PaneSite, tree: unknown) {
   return withJumps(els, tree, e, { toEnd: T.jumpEnd, toStart: T.jumpStart, scroll: to => void scrollPane($, { in: e.requestId, to }) })
 }
 
-// 플러그인이 패널 창을 옮기는 곳은 모두 이것으로: 누름 밖에서 옮긴 창은 엔진이 다시 그리지 않아(2.1.318)
-// 위치 막대(jumps.tsx)가 옛 자리에 남으므로, 옮겼으면 다시 그린다.
-async function scrollPane($: EngineInterface, args: UiScrollArgs) {
-  const moved = await $.ui.scroll(args).catch(() => ({ deny: 'failed' }))
-  if (moved.deny === undefined) $.ui.invalidate('ui.render')
-  return moved
+// 패널 창을 옮긴다. 옮긴 창은 엔진이 다시 그린다(누름 밖에서도, 2.1.358 실측). 못 옮기면 던지지 않고 deny 로 알린다.
+function scrollPane($: EngineInterface, args: UiScrollArgs): Promise<{ deny?: string }> {
+  return $.ui.scroll(args).catch(() => ({ deny: 'failed' }))
 }
 
 // 백그라운드 셸·모니터 출력 파일의 끝 OUTPUT_TAIL 바이트. 4 MiB 넘게 쌓인 출력도 끝은 읽힌다.
@@ -2845,7 +3043,7 @@ async function outputTail($: EngineInterface, path: string, size?: number): Prom
 async function refreshAgents($: EngineInterface) {
   const [list, now] = await Promise.all([$.agent.list(), $.clock.now()])
   const records = await read($, agents)
-  if (!sameJson(mergeAgents(records, list, now), records)) await update($, agents, records => mergeAgents(records, list, now))
+  if (!sameJson(mergeAgents(records, list, now), records)) await updateAgents($, records => mergeAgents(records, list, now))
   await settleShells($, now)
   if (Object.values(await read($, agents)).some(agent => isLive(agent.status))) startAgentClock($)
 }
@@ -2863,7 +3061,7 @@ async function settleShells($: EngineInterface, now: number) {
     shellSizes.set(task.id, size)
     const raw = await outputTail($, file, size)
     const status = raw === null ? undefined : exitStatusOf(raw)
-    if (status) await update($, agents, records => applyNotices(records, [{ id: task.id, status }], now))
+    if (status) await updateAgents($, records => applyNotices(records, [{ id: task.id, status }], now))
   }
 }
 
@@ -2891,6 +3089,22 @@ function startAgentClock($: EngineInterface) {
 // 목록에 없는 루프(압축·워크플로 포크)로 거듭 묻지 않도록 id 마다 한 번만. 도구 실행을 붙잡지 않게 뒤에서 한다.
 const askedAgents = new Set<string>()
 
+// 백그라운드 작업 기록의 사본. 알림 줄처럼 굴릴 때마다 다시 그리는 곳은 기록 전체를 엔진에서 받아 오지 않고 이것을 본다.
+let agentsNow: Record<string, AgentRecord> | null = null
+
+async function updateAgents($: EngineInterface, change: (records: Record<string, AgentRecord>) => Record<string, AgentRecord>) {
+  agentsNow = await update($, agents, change)
+}
+
+// 대화의 줄이 그릴 작업 기록. 모두 끝난 작업이면 더 바뀌지 않으니 사본을 쓰고, 도는 것이 있으면 읽어서 구독한다.
+async function agentsOf($: EngineInterface, ids: string[]): Promise<Record<string, AgentRecord>> {
+  const known = agentsNow
+  if (known && ids.every(id => known[id] && !isLive(known[id].status))) return known
+  const records = await read($, agents)
+  agentsNow ??= records
+  return records
+}
+
 async function patchAgent($: EngineInterface, id: string, patch: (agent: AgentRecord) => Partial<AgentRecord>) {
   let isKnown = true
   const apply = (records: Record<string, AgentRecord>) => {
@@ -2898,11 +3112,11 @@ async function patchAgent($: EngineInterface, id: string, patch: (agent: AgentRe
     isKnown = agent !== undefined
     return agent ? { ...records, [id]: { ...agent, ...patch(agent) } } : records
   }
-  await update($, agents, apply)
+  await updateAgents($, apply)
   if (isKnown || askedAgents.has(id)) return
   askedAgents.add(id)
   void refreshAgents($)
-    .then(() => update($, agents, apply))
+    .then(() => updateAgents($, apply))
     .catch(() => undefined)
 }
 
@@ -3456,7 +3670,7 @@ function agentFacts(agent: AgentRecord): string[] {
 }
 
 const agentElapsed = (agent: AgentRecord, now: number) =>
-  agent.startedAt === undefined ? undefined : formatElapsed((agent.endedAt ?? now) - agent.startedAt)
+  agent.startedAt !== undefined ? formatElapsed((agent.endedAt ?? now) - agent.startedAt) : agent.durationMs !== undefined ? formatElapsed(agent.durationMs) : undefined
 
 // 목록의 카드 한 장: 데스크톱 Background tasks 처럼 제목, 종류·시간, 모델·토큰·도구 수·하는 일·대화 보기.
 const KIND_LABEL = (agent: AgentRecord) =>
@@ -3540,7 +3754,7 @@ function agentRow(els: Els, $: EngineInterface, agent: AgentRecord, number: numb
         {rowButton(els, { key: `agent-view-${agent.id}`, onPress: open }, isAgent ? T.viewTranscript : T.viewDetails)}
         {live && stopButton(els, $, agent, armed)}
         {!live && (
-          <els.Button key={`dismiss-${agent.id}`} plain dimColor label={T.taskDismiss} onPress={() => void update($, agents, records => dismissAgents(records, [agent.id]))} />
+          <els.Button key={`dismiss-${agent.id}`} plain dimColor label={T.taskDismiss} onPress={() => void updateAgents($, records => dismissAgents(records, [agent.id]))} />
         )}
       </Box>
     </Box>
@@ -3823,11 +4037,9 @@ const TASK_MARK: Record<string, { mark: string; color: string }> = {
 
 // 기록에 있는 작업이면 제목을 누를 수 있다: /desk-tasks 에서 그 작업의 상세(에이전트의 답·셸의 출력)를 연다.
 // /code-review 같은 백그라운드 에이전트는 결과를 모델에게만 넘기므로, 사람은 여기서 그 답을 읽는다.
-function taskRow(els: Els, $: EngineInterface, task: { id?: string; status?: string; toolUseId?: string; durationMs?: number }, text: string, state: Runs, known: boolean) {
+function taskRow(els: Els, $: EngineInterface, task: { id?: string; status?: string; toolUseId?: string; durationMs?: number }, text: string, known: boolean) {
   const { Box, Text } = els
-  const call = Object.values(state.calls)
-    .flat()
-    .find(item => item.tool_use_id === task.toolUseId)
+  const call = callOf(task.toolUseId)
   const fields = fieldsOf(call?.input)
   const title =
     stringField(fields, 'description') ?? (call ? summarize(call.tool, call.input) : undefined) ?? text.split('\n')[0] ?? ''
@@ -3857,10 +4069,10 @@ export function textKey(text: string): string {
 }
 
 // 에이전트가 보낸 메시지: "◆ Explore  첫 줄 미리보기 ›", 누르면 본문을 마크다운으로.
-function peerRow(els: Els, $: EngineInterface, name: string, text: string, openState: Record<string, boolean>, columns: number) {
+function peerRow(els: Els, name: string, text: string, folds: Folds, columns: number) {
   const { Box, Text, Button } = els
   const key = `peer-${textKey(name + text)}`
-  const isOpen = openState[key] ?? false
+  const isOpen = folds.state[key] ?? false
   const preview = text.split('\n').find(line => line.trim() !== '')?.trim() ?? ''
   const who = name.replace(/^@/, '')
   return (
@@ -3869,7 +4081,7 @@ function peerRow(els: Els, $: EngineInterface, name: string, text: string, openS
         <Text color={COLORS.clay}>◆</Text>
         {rowButton(
           els,
-          { key, onPress: () => toggle($, key, isOpen) },
+          { key, onPress: () => folds.toggle(key, isOpen) },
           who,
           !isOpen && preview !== '' && <Text color={COLORS.muted}>{` ${clip(preview, Math.max(10, columns - cellWidth(who) - 6))}`}</Text>,
           <Text color={COLORS.muted}>{isOpen ? ' ⌄' : ' ›'}</Text>,
@@ -3877,7 +4089,7 @@ function peerRow(els: Els, $: EngineInterface, name: string, text: string, openS
       </Box>
       {isOpen && (
         <Box marginLeft={2} paddingX={1} borderStyle="round" borderColor={COLORS.border} flexDirection="column">
-          {renderMarkdown(text, els, COLORS, Math.max(20, columns - 8))}
+          {renderMarkdown(text, els, COLORS, Math.max(20, columns - 8), linked())}
         </Box>
       )}
     </Box>
@@ -3897,10 +4109,10 @@ export function splitPastes(text: string): { text: string; pastes: string[] } {
 }
 
 // 붙여넣은 글 한 줄 칩: "❐ 붙여넣은 글 · 3줄  첫 줄 미리보기 ›", 누르면 그 자리에서 펼친다. ctrl+o 화면은 늘 펼침.
-function pasteChip(els: Els, $: EngineInterface, body: string, index: number, openState: Record<string, boolean>, columns: number, isExpanded: boolean, edge: 'flex-start' | 'flex-end') {
+function pasteChip(els: Els, body: string, index: number, folds: Folds, columns: number, isExpanded: boolean, edge: 'flex-start' | 'flex-end') {
   const { Box, Text } = els
   const key = `paste-${textKey(body)}-${index}`
-  const isOpen = isExpanded || (openState[key] ?? false)
+  const isOpen = isExpanded || (folds.state[key] ?? false)
   const label = T.pasted(body.split('\n').length)
   const preview = body.split('\n').find(line => line.trim() !== '')?.trim() ?? ''
   const width = Math.floor(columns * 0.85)
@@ -3910,7 +4122,7 @@ function pasteChip(els: Els, $: EngineInterface, body: string, index: number, op
         <Text color={COLORS.clay}>❐</Text>
         {rowButton(
           els,
-          { key, onPress: () => toggle($, key, isOpen) },
+          { key, onPress: () => folds.toggle(key, isOpen) },
           label,
           !isOpen && preview !== '' && <Text color={COLORS.muted}>{`  ${clip(preview, Math.max(10, width - cellWidth(label) - 6))}`}</Text>,
           !isExpanded && <Text color={COLORS.muted}>{isOpen ? ' ⌄' : ' ›'}</Text>,
@@ -3934,10 +4146,10 @@ function dropSent(shown: SentComment[]) {
 }
 
 // 프롬프트와 함께 보낸 줄 댓글: 하나면 "✎ PLAN.md:7  왜?", 여럿이면 "✎ 줄 댓글 3개 ›". 한 줄에 다 안 들어가거나 여럿이면 눌러 펼친다.
-function sentCommentsRow(els: Els, $: EngineInterface, id: string, sent: SentComment[], openState: Record<string, boolean>, columns: number, edge: 'flex-start' | 'flex-end') {
+function sentCommentsRow(els: Els, id: string, sent: SentComment[], folds: Folds, columns: number, edge: 'flex-start' | 'flex-end') {
   const { Box, Text } = els
   const key = `sent-${id}`
-  const isOpen = openState[key] ?? false
+  const isOpen = folds.state[key] ?? false
   const width = Math.floor(columns * 0.85)
   const only = (sent.length === 1 && sent[0]) || null
   const body = only?.body.replace(/\s*\n\s*/g, ' ↵ ') ?? ''
@@ -3952,7 +4164,7 @@ function sentCommentsRow(els: Els, $: EngineInterface, id: string, sent: SentCom
         ) : (
           rowButton(
             els,
-            { key, onPress: () => toggle($, key, isOpen) },
+            { key, onPress: () => folds.toggle(key, isOpen) },
             only ? only.at : T.sentRow(sent.length),
             only && !isOpen && <Text color={COLORS.muted}>{`  ${clip(body, room)}`}</Text>,
             <Text color={COLORS.muted}>{isOpen ? ' ⌄' : ' ›'}</Text>,
@@ -3980,11 +4192,11 @@ export function formatTokens(count: number): string {
   return count >= 1000 ? `${(count / 1000).toFixed(1)}k` : String(count)
 }
 
-function agentCard(els: Els, $: EngineInterface, call: RunCall, openState: Record<string, boolean>) {
+function agentCard(els: Els, call: RunCall, folds: Folds) {
   const { Box, Text, Button } = els
   const fields = fieldsOf(call.input)
   const id = call.tool_use_id
-  const isOpen = openState[id] ?? false
+  const isOpen = folds.state[id] ?? false
   const summary = agentOf(call.output)
   const kind = stringField(fields, 'subagent_type') ?? summary?.type ?? 'agent'
   const title = stringField(fields, 'description') ?? stringField(fields, 'name') ?? 'Agent'
@@ -4004,7 +4216,7 @@ function agentCard(els: Els, $: EngineInterface, call: RunCall, openState: Recor
         <Text color={COLORS.muted}>{kind}</Text>
         {rowButton(
           els,
-          { key: `agent-${id}`, onPress: () => toggle($, id, isOpen) },
+          { key: `agent-${id}`, onPress: () => folds.toggle(id, isOpen) },
           title,
           call.isRunning && <Text color={COLORS.muted}> running</Text>,
           isBackground && <Text color={COLORS.muted}> in background</Text>,
@@ -4022,7 +4234,7 @@ function agentCard(els: Els, $: EngineInterface, call: RunCall, openState: Recor
       )}
       {isOpen && body !== '' && (
         <Box marginTop={1} flexDirection="column">
-          {summary?.text ? renderMarkdown(cap(summary.text, 40), els, COLORS, 76) : <Text color={COLORS.muted}>{body}</Text>}
+          {summary?.text ? renderMarkdown(cap(summary.text, 40), els, COLORS, 76, linked()) : <Text color={COLORS.muted}>{body}</Text>}
         </Box>
       )}
     </Box>
@@ -4047,13 +4259,13 @@ export function splitPlan(plan: string, rows: number): { head: string; hidden: n
 }
 
 // 계획(ExitPlanMode): 데스크톱처럼 묶음에 섞지 않고 카드로. 승인 창은 엔진 것이고 이건 기록에 남는 모습.
-function planCard(els: Els, $: EngineInterface, call: RunCall, openState: Record<string, boolean>, columns: number) {
+function planCard(els: Els, call: RunCall, folds: Folds, columns: number) {
   const { Box, Text } = els
   // 거절된 호출(고칠 점을 받은 것 등)은 결과에 계획이 없어 입력의 계획을 그린다.
   const given = (call.input as { plan?: unknown } | undefined)?.plan
   const plan = planOf(call.output)?.plan ?? (typeof given === 'string' ? given : '')
   const key = `plan-${call.tool_use_id}`
-  const isOpen = openState[key] ?? false
+  const isOpen = folds.state[key] ?? false
   // 승인 창이 떠 있는 동안 엔진은 이 호출을 아직 시작 전으로 넘긴다(isRunning false, 결과·오류 없음).
   const isWaiting = call.isRunning || (call.output === undefined && !call.isErrored)
   const status = isWaiting
@@ -4075,20 +4287,20 @@ function planCard(els: Els, $: EngineInterface, call: RunCall, openState: Record
         </Text>
         <Text color={status.color}>{status.label}</Text>
       </Box>
-      {plan === '' ? <Text color={COLORS.muted}>{empty}</Text> : renderMarkdown(isOpen ? plan : head, els, COLORS, width - 4)}
+      {plan === '' ? <Text color={COLORS.muted}>{empty}</Text> : renderMarkdown(isOpen ? plan : head, els, COLORS, width - 4, linked())}
       {hidden > 0 &&
-        rowButton(els, { key, dimColor: true, onPress: () => toggle($, key) }, isOpen ? 'Show less' : `Show all · ${hidden} more lines`)}
+        rowButton(els, { key, dimColor: true, onPress: () => folds.toggle(key) }, isOpen ? 'Show less' : `Show all · ${hidden} more lines`)}
     </Box>
   )
 }
 
 // 호출 한 줄: "Edited register.tsx +12 −3 ›", 누르면 아래로 펼친다.
-function callLine(els: Els, $: EngineInterface, call: RunCall, openState: Record<string, boolean>, columns: number, indent = 0, openFirst = false) {
-  if (isAgentTool(call.tool)) return agentCard(els, $, call, openState)
-  if (isPlanTool(call.tool)) return planCard(els, $, call, openState, columns)
+function callLine(els: Els, $: EngineInterface, call: RunCall, folds: Folds, columns: number, indent = 0, openFirst = false) {
+  if (isAgentTool(call.tool)) return agentCard(els, call, folds)
+  if (isPlanTool(call.tool)) return planCard(els, call, folds, columns)
   const { Box, Text, Button } = els
   const id = call.tool_use_id
-  const isOpen = openState[id] ?? openFirst
+  const isOpen = folds.state[id] ?? openFirst
   const stat = diffStat(call)
   const answer = call.tool === 'AskUserQuestion' ? askAnswer(call.output) : null
   // 마크다운 문서를 쓰거나 고친 행, preview 도구 행: 줄 끝에 미리보기 칩.
@@ -4101,7 +4313,7 @@ function callLine(els: Els, $: EngineInterface, call: RunCall, openState: Record
         {call.isRunning && <Text color={COLORS.clay}>···</Text>}
         {rowButton(
           els,
-          { key: `row-${id}`, dimColor: true, onPress: () => toggle($, id, isOpen) },
+          { key: `row-${id}`, dimColor: true, onPress: () => folds.toggle(id, isOpen) },
           verbOf(call.tool),
           <Text color={COLORS.muted}>{` ${clip(summarize(call.tool, call.input), answer ? Math.ceil(room / 2) : room)}`}</Text>,
           stat && ' ',
@@ -4127,14 +4339,14 @@ function callLine(els: Els, $: EngineInterface, call: RunCall, openState: Record
 
 // 묶음 한 줄: "Ran 2 commands, edited 3 files +54 −12 ›", 펼치면 호출마다 한 줄.
 // 데스크톱처럼 성공한 편집은 펼치자마자 diff 까지 보인다.
-function runLine(els: Els, $: EngineInterface, runId: string, calls: RunCall[], openState: Record<string, boolean>, columns: number) {
+function runLine(els: Els, $: EngineInterface, runId: string, calls: RunCall[], folds: Folds, columns: number) {
   // 에이전트만 모인 묶음은 접지 않고 카드를 쌓는다.
   if (calls.length > 0 && calls.every(call => isAgentTool(call.tool))) {
-    return <els.Box flexDirection="column">{calls.map(call => agentCard(els, $, call, openState))}</els.Box>
+    return <els.Box flexDirection="column">{calls.map(call => agentCard(els, call, folds))}</els.Box>
   }
   const { Box, Text, Button } = els
   const key = `run-${runId}`
-  const isOpen = openState[key] ?? false
+  const isOpen = folds.state[key] ?? false
   const stats = calls.map(diffStat).filter((stat): stat is { added: number; removed: number } => stat !== null)
   const added = stats.reduce((sum, stat) => sum + stat.added, 0)
   const removed = stats.reduce((sum, stat) => sum + stat.removed, 0)
@@ -4146,7 +4358,7 @@ function runLine(els: Els, $: EngineInterface, runId: string, calls: RunCall[], 
         {calls.some(call => call.isRunning) && <Text color={COLORS.clay}>···</Text>}
         {rowButton(
           els,
-          { key, dimColor: true, onPress: () => toggle($, key) },
+          { key, dimColor: true, onPress: () => folds.toggle(key) },
           describeCalls(calls),
           stats.length > 0 && ' ',
           stats.length > 0 && diffChips(els.Text, added, removed),
@@ -4154,7 +4366,7 @@ function runLine(els: Els, $: EngineInterface, runId: string, calls: RunCall[], 
         )}
         {docs.map(path => previewChip(els, $, `${runId}-${path}`, path, `◫ ${clipStart(fileName(path), 24)}`))}
       </Box>
-      {isOpen && calls.map(call => callLine(els, $, call, openState, columns, 2, isEditShown(call)))}
+      {isOpen && calls.map(call => callLine(els, $, call, folds, columns, 2, isEditShown(call)))}
     </Box>
   )
 }
@@ -4179,11 +4391,9 @@ export function planRow(ids: ReadonlyArray<string>, runs: Runs): RowPlan {
 export const hasOtherRows = (props: { calls: ReadonlyArray<ToolGroupCall>; isCallsOnly?: boolean }) =>
   props.isCallsOnly === false && !props.calls.some(call => call.isErrored || call.isInterrupted)
 
-// 막혀 돌지 않은 호출에 표시를 단다(notRun 기록에서).
-const markNotRun = (calls: RunCall[], marks: Record<string, true>): RunCall[] => calls.map(call => (marks[call.tool_use_id] ? { ...call, isNotRun: true } : call))
-
 const asRunCall = (call: ToolGroupCall | (Call & { tool_use_id: string })): RunCall =>
   shownCall({
+    ...(notRunIds.has(call.tool_use_id ?? '') ? { isNotRun: true } : {}),
     tool_use_id: call.tool_use_id ?? '',
     tool: call.tool,
     input: call.input,
@@ -4262,85 +4472,37 @@ export const register: Register = (on, options) => {
   }).catch(($, e, next) => next(e))
   const isGather = options.replyInBlocks !== 'off'
   const isPreviewAuto = options.previewAutoOpen !== 'off'
+  let isStarted = false
 
   on('session.start', async ($, e, next) => {
     if (language === 'auto') {
       const row = (await $.config.list().catch(() => [])).find(item => item.key === 'language')
       if (setLang(langFromConfig(row?.value))) $.ui.invalidate('ui.render')
     }
-    // 도구를 못 걸어도(엔진이 거절) 아래 명령·언어 설정은 그대로 한다.
-    await $.tool.register(previewTool(isPreviewAuto)).catch(() => undefined)
-    // 질문 카드가 답을 기다리는 내부 도구. 못 걸면 카드는 뜨지 않고 엔진 창이 묻는다.
-    await $.tool.register(waitTool()).catch(() => undefined)
-    // 패널만 여는 명령은 턴 중에도 바로 연다(immediate). 큐에 넣지 않고, 턴 상태에 기대지 않는다.
-    // 패널·띠·선택은 이 터미널 앞 사람의 것이라 터미널 전용(isTerminalOnly, 2.1.332): -p·SDK·Desktop·VS Code·Remote Control 에서는
-    // 목록에 안 뜨고 쓸 수 없다고 답한다. /desk-update 는 claude CLI 만 돌리므로 어디서나 둔다.
-    await $.command.register({ name: 'desk-preview', description: T.cmdPreview, argumentHint: T.cmdPreviewHint, immediate: true, isTerminalOnly: true })
-    await $.command.register({
-      name: 'desk-sessions',
-      description: T.cmdSessions,
-      argumentHint: T.cmdSessionsHint,
-      immediate: true,
-      isTerminalOnly: true,
-    })
-    await $.command.register({
-      name: 'desk-diff',
-      description: T.cmdDiff,
-      argumentHint: T.cmdDiffHint,
-      immediate: true,
-      isTerminalOnly: true,
-    })
-    await $.command.register({
-      name: 'desk-pr',
-      description: T.cmdPr,
-      immediate: true,
-      isTerminalOnly: true,
-    })
-    await $.command.register({
-      name: 'desk-context',
-      description: T.cmdContext,
-      immediate: true,
-      isTerminalOnly: true,
-    })
-    await $.command.register({
-      name: 'desk-activity',
-      description: T.cmdActivity,
-      immediate: true,
-      isTerminalOnly: true,
-    })
-    await $.command.register({
-      name: 'desk-monitor',
-      description: T.cmdMonitor,
-      immediate: true,
-      isTerminalOnly: true,
-    })
-    await $.command.register({
-      name: 'desk-tasks',
-      description: T.cmdAgents,
-      argumentHint: T.cmdAgentsHint,
-      immediate: true,
-      isTerminalOnly: true,
-    })
-    await $.command.register({
-      name: 'desk-fold',
-      description: T.cmdFold,
-      immediate: true,
-      isTerminalOnly: true,
-    })
-    await $.command.register({
-      name: 'desk-quote',
-      description: T.cmdQuote,
-      immediate: true,
-      isTerminalOnly: true,
-    })
-    await $.command.register({
-      name: 'desk-update',
-      description: T.cmdUpdate,
-    })
-    refreshSessionState($, showPr)
+    // 화면에 쓸 값을 먼저 읽기 시작한다. 등록은 하나마다 왕복이라, 차례로 기다린 뒤에 읽으면 첫 화면이 그만큼(실측 0.27초) 늦게 자리를 잡는다.
+    refreshSessionState($, showPr, isStarted)
+    isStarted = true
     // 테마를 바꾸면 3초 안에 말풍선·아래턱 색이 따라간다. 바뀌지 않았으면 다시 그리지 않는다.
     themeWatch?.cancel()
     themeWatch = $.clock.every(THEME_POLL, () => void refreshSurface($).catch(() => undefined))
+    // 도구를 못 걸어도(엔진이 거절) 명령은 그대로 건다. 질문 카드가 답을 기다리는 내부 도구를 못 걸면 카드는 뜨지 않고 엔진 창이 묻는다.
+    const tools = [$.tool.register(previewTool(isPreviewAuto)).catch(() => undefined), $.tool.register(waitTool()).catch(() => undefined)]
+    // 패널만 여는 명령은 턴 중에도 바로 연다(immediate). 큐에 넣지 않고, 턴 상태에 기대지 않는다.
+    // 패널·띠·선택은 이 터미널 앞 사람의 것이라 터미널 전용(isTerminalOnly, 2.1.332): -p·SDK·Desktop·VS Code·Remote Control 에서는
+    // 목록에 안 뜨고 쓸 수 없다고 답한다. /desk-update 는 claude CLI 만 돌리므로 어디서나 둔다.
+    const panes = [
+      { name: 'desk-preview', description: T.cmdPreview, argumentHint: T.cmdPreviewHint },
+      { name: 'desk-sessions', description: T.cmdSessions, argumentHint: T.cmdSessionsHint },
+      { name: 'desk-diff', description: T.cmdDiff, argumentHint: T.cmdDiffHint },
+      { name: 'desk-pr', description: T.cmdPr },
+      { name: 'desk-context', description: T.cmdContext },
+      { name: 'desk-activity', description: T.cmdActivity },
+      { name: 'desk-monitor', description: T.cmdMonitor },
+      { name: 'desk-tasks', description: T.cmdAgents, argumentHint: T.cmdAgentsHint },
+      { name: 'desk-fold', description: T.cmdFold },
+      { name: 'desk-quote', description: T.cmdQuote },
+    ]
+    await Promise.all([...tools, ...panes.map(command => $.command.register({ ...command, immediate: true, isTerminalOnly: true })), $.command.register({ name: 'desk-update', description: T.cmdUpdate })])
     return next(e)
   })
 
@@ -4348,7 +4510,7 @@ export const register: Register = (on, options) => {
   // 상태(atom)는 세션마다라 비워진 채 칩·패널만 남으므로, 넘어간 뒤 다시 읽는다.
   on('session.end', async ($, e, next) => {
     const done = await next(e)
-    if (e.reason === 'resume' || e.reason === 'clear') $.clock.after(300, () => refreshSessionState($, showPr))
+    if (e.reason === 'resume' || e.reason === 'clear') $.clock.after(300, () => refreshSessionState($, showPr, true))
     return done
   })
 
@@ -4399,7 +4561,7 @@ export const register: Register = (on, options) => {
       const notices = parseNotices(e.text)
       if (notices.length > 0) {
         const now = await $.clock.now()
-        await update($, agents, records => applyNotices(records, notices, now)).catch(() => undefined)
+        await updateAgents($, records => applyNotices(records, notices, now)).catch(() => undefined)
         const view = await read($, agentView)
         if (notices.some(notice => notice.id === view)) void refreshAgentDetail($).catch(() => undefined)
       }
@@ -4419,7 +4581,7 @@ export const register: Register = (on, options) => {
       $.ui.toast(T.commentsSent(notes.length))
     }
     // 붙여 넣은 이미지가 저장된 뒤 다시 훑는다. 말풍선이 이 값을 읽어 썸네일로 다시 그려진다.
-    void refreshImages($).catch(() => undefined)
+    if (hasImage(e.text)) void refreshImages($).catch(() => undefined)
     return submitted
   })
 
@@ -4441,7 +4603,7 @@ export const register: Register = (on, options) => {
         if (!inTurn || !(await foldAppended($, message))) await refreshRuns($)
       })().catch(() => undefined)
     }
-    if (e.agentId === undefined && e.message.type !== 'assistant') {
+    if (e.agentId === undefined && e.message.type === 'user' && e.message.content.some(block => block.type === 'text' && hasImage(String(block.text)))) {
       void refreshImages($).catch(() => undefined)
     }
     if (e.agentId !== undefined && e.agentId === (await read($, agentView))) {
@@ -4454,25 +4616,30 @@ export const register: Register = (on, options) => {
     // 서브에이전트·팀원의 턴도 온다. 메인 턴의 상태는 두고, 끝났던 에이전트가 다시 돌면(SendMessage·재개) 바로 실행 중으로.
     if (e.agentId !== undefined) {
       const id = e.agentId
-      await patchAgent($, id, agent => (isLive(agent.status) ? {} : { status: 'running', endedAt: undefined, dismissed: undefined, activity: undefined })).catch(() => undefined)
+      // 다시 열기 전에 끝난 에이전트를 다시 부르면 시각을 모르던 기록이니 지금부터 센다.
+      const since = agentsNow?.[id]?.isEarlier ? { startedAt: await $.clock.now(), durationMs: undefined, isEarlier: undefined } : {}
+      await patchAgent($, id, agent => (isLive(agent.status) ? {} : { status: 'running', endedAt: undefined, dismissed: undefined, activity: undefined, ...since })).catch(() => undefined)
       if ((await read($, agents))[id] !== undefined) startAgentClock($)
       return next(e)
     }
     void refreshHerdrRemote($).catch(() => undefined)
-    await update($, pendingEdits, () => [])
-    await update($, previewWritten, () => null)
-    const now = await $.clock.now()
-    await update($, turnStartedAt, () => now)
-    await update($, bandDoneAt, () => null)
-    // 진행 띠의 셈은 턴마다 새로. 하는 중인 할 일도 이 턴 시작부터 잰다(턴 사이에 쉰 시간은 빼고).
     stopProcWatch()
-    const openTasks = await read($, tasks)
-    await update($, turnActivity, () => ({ ...IDLE_ACTIVITY, taskSince: taskSinceOf(openTasks, {}, now), idleSince: now }))
+    const [now, openTasks] = await Promise.all([$.clock.now(), read($, tasks)])
+    // 한꺼번에 쓴다: 하나씩 기다리며 쓰면 그 사이마다 입력창 위 띠가 다시 그려진다.
+    await Promise.all([
+      update($, pendingEdits, () => []),
+      update($, previewWritten, () => null),
+      update($, turnStartedAt, () => now),
+      update($, bandDoneAt, () => null),
+      // 진행 띠의 셈은 턴마다 새로. 하는 중인 할 일도 이 턴 시작부터 잰다(턴 사이에 쉰 시간은 빼고).
+      update($, turnActivity, () => ({ ...IDLE_ACTIVITY, taskSince: taskSinceOf(openTasks, {}, now), idleSince: now })),
+    ])
     pendingLogStart = now
     // 프롬프트가 열린 묶음을 닫는다. 끝내 기록에 오르지 못한 예측(중단된 스트림)도 여기서 버린다.
     runCursor = null
     predicted = []
     turnPatches.clear()
+    liveRows.clear()
     inTurn = true
     backgroundHints.clear()
     void noticeMoved($).catch(() => undefined)
@@ -4489,7 +4656,7 @@ export const register: Register = (on, options) => {
       const list = e.background_tasks ?? []
       const synced = syncBackground(records, list, now)
       if (sameJson(synced, records)) return
-      await update($, agents, current => syncBackground(current, list, now))
+      await updateAgents($, current => syncBackground(current, list, now))
       if (Object.values(synced).some(task => isLive(task.status))) startAgentClock($)
     })().catch(() => undefined)
     return next(e)
@@ -4502,32 +4669,33 @@ export const register: Register = (on, options) => {
       inTurn = false
       for (const [name, isFile] of namedFiles) if (!isFile) namedFiles.delete(name)
       void refreshRuns($).catch(() => undefined)
-      const files = await read($, pendingEdits)
+      const [files, activity, list, endedAt] = await Promise.all([read($, pendingEdits), read($, turnActivity), read($, tasks), bandStay > 0 ? $.clock.now() : null])
       const answer = done.text.trim()
       const turnRow = endedRow === null ? {} : { row: endedRow }
       endedRow = null
       const text = answer.slice(0, MAX_COPY)
-      const stats = turnStats(await read($, turnActivity), await read($, tasks), e.durationMs)
-      if (files.length > 0 || text !== '') {
-        await update($, turnCards, cards => [...cards, { ...turnRow, durationMs: e.durationMs, files, text, stats }].slice(-TURN_CARDS))
-        void saveCard($, { seq: cardSeq++, ...turnRow, durationMs: e.durationMs, files: files.slice(0, SAVED_FILES), stats, mark: answerMark(answer) }).catch(() => undefined)
-      }
+      const stats = turnStats(activity, list, e.durationMs)
+      const isCarded = files.length > 0 || text !== ''
       stopProcWatch()
-      await update($, turnActivity, state => ({ ...state, calls: [], proc: null, idleSince: null }))
       // 메인 작업이 없던 턴(글로만 답한 턴, 백그라운드 끝남 알림)은 지난 턴 기록을 그대로 둔다.
       // 그 턴의 시간만 남겨, 나중에 읽은 advisor 호출이 그 안에 들면 그때 그 턴의 기록을 연다.
-      if (pendingLogStart !== null) {
-        quietTurn = { startedAt: pendingLogStart, endedAt: pendingLogStart + e.durationMs }
-        pendingLogStart = null
-      } else await update($, activityLog, log => (log === null ? log : { ...log, endedAt: log.startedAt + e.durationMs }))
-      await update($, pendingEdits, () => [])
-      await update($, turnStartedAt, () => null)
-      if (bandStay > 0) {
-        const endedAt = await $.clock.now()
-        await update($, bandDoneAt, () => endedAt)
-        if (Number.isFinite(bandStay)) $.clock.after(bandStay, () => void update($, bandDoneAt, at => (at === endedAt ? null : at)).catch(() => undefined))
-      }
-      void refreshUsage($, { usage: e.usage }).catch(() => undefined)
+      const isQuiet = pendingLogStart !== null
+      if (pendingLogStart !== null) quietTurn = { startedAt: pendingLogStart, endedAt: pendingLogStart + e.durationMs }
+      pendingLogStart = null
+      await Promise.all([
+        isCarded ? showCards($, [...cards, { ...turnRow, durationMs: e.durationMs, files, text, stats }]) : null,
+        update($, turnActivity, state => ({ ...state, calls: [], proc: null, idleSince: null })),
+        isQuiet ? null : update($, activityLog, log => (log === null ? log : { ...log, endedAt: log.startedAt + e.durationMs })),
+        update($, pendingEdits, () => []),
+        update($, turnStartedAt, () => null),
+        endedAt === null ? null : update($, bandDoneAt, () => endedAt),
+      ])
+      if (endedAt !== null && Number.isFinite(bandStay)) $.clock.after(bandStay, () => void update($, bandDoneAt, at => (at === endedAt ? null : at)).catch(() => undefined))
+      const seq = isCarded ? cardSeq++ : null
+      void refreshUsage($, { usage: e.usage })
+        .catch(() => null)
+        .then(flow => (seq === null ? undefined : saveCard($, { seq, ...turnRow, durationMs: e.durationMs, files: files.slice(0, SAVED_FILES), stats, mark: answerMark(answer), ...(flow ? { flow } : {}) })))
+        .catch(() => undefined)
       if (showPr) void refreshPr($, false).catch(() => undefined)
       // 이번 턴에 쓴 문서가 아직 패널에 없으면 연다.
       const doc = await read($, previewWritten)
@@ -4716,15 +4884,15 @@ export const register: Register = (on, options) => {
     const isRejectedRun = agentId === undefined && ran.isError === true && isRejectedOutput(ran.text)
     const isNotRun = agentId === undefined && ran.isError === true && !isRejectedRun && (await isDenied($, String(e.tool), e))
     settle(isNotRun || isRejectedRun)
+    if (isNotRun) void keepNotRun($, e.tool_use_id).catch(() => undefined)
     // 메인 대화의 호출은 결과를 바로 묶음에 둔다(턴 동안은 기록을 다시 읽지 않는다). 할 일 도구는 목록에도.
     if (agentId === undefined) {
-      settleRun($, e.tool_use_id, settledPatch(ran.result, ran.text ?? '', ran.isError === true))
+      settleRun($, e.tool_use_id, { ...settledPatch(ran.result, ran.text ?? '', ran.isError === true), ...(isNotRun ? { isNotRun: true } : {}) })
       if (isTaskTool(tool) && ran.isError !== true) {
         const input = fieldsOf(e)
         void foldTask($, tool, input, ran.result).catch(() => undefined)
       }
     }
-    if (isNotRun) await update($, notRun, marks => ({ ...marks, [e.tool_use_id]: true as const })).catch(() => undefined)
     const editStat = FILE_EDITING.has(tool) && !ran.isError ? diffStat({ tool, input: e, isRunning: false, isErrored: false, isInterrupted: false, output: ran.result }) : null
     if (ran.isError === true || editStat) void patchLog($, e.tool_use_id, { isError: ran.isError === true, ...(editStat ?? {}) }).catch(() => undefined)
     if (agentId === undefined && tool === 'Bash' && ran.isError === true && !isNotRun && !isRejectedRun) void update($, turnActivity, state => ({ ...state, failed: (state.failed ?? 0) + 1 })).catch(() => undefined)
@@ -4735,7 +4903,7 @@ export const register: Register = (on, options) => {
       const outputFile = outputFileOf(ran.text)
       const task = found && outputFile ? { ...found, outputFile } : found
       if (task) {
-        await update($, agents, records => ({ ...records, [task.id]: task })).catch(() => undefined)
+        await updateAgents($, records => ({ ...records, [task.id]: task })).catch(() => undefined)
         startAgentClock($)
       }
       const stopped = String(e.tool) === 'TaskStop' || String(e.tool) === 'KillShell' ? stringField(fieldsOf(ran.result), 'task_id') ?? stringField(fieldsOf(ran.result), 'shell_id') : undefined
@@ -4757,7 +4925,7 @@ export const register: Register = (on, options) => {
     }
     // 도구 결과를 git 실행 시간만큼 붙잡지 않도록 기다리지 않는다. 실패는 패널이 비어 보일 뿐이다.
     if (EDITING_TOOLS.has(String(e.tool))) {
-      void refreshDiff($).catch(() => undefined)
+      refreshDiffSoon($)
       void refreshOtherIfShown($).catch(() => undefined)
     }
     return ran
@@ -4770,19 +4938,21 @@ export const register: Register = (on, options) => {
     // 백그라운드 작업 알림과 에이전트가 보낸 메시지: 데스크톱처럼 그 자리에서 펼치는 줄. ctrl+o 화면은 엔진 그대로.
     if (e.surface === 'terminal' && !e.props.isExpanded && (e.props.from || e.props.task)) {
       const els = $.ui.resolve(e)
-      const toolUseId = e.props.task?.toolUseId
-      const [openState, state, records] = await Promise.all([read($, open), toolUseId ? rowRuns($, [toolUseId], true) : EMPTY_RUNS, read($, agents)])
-      if (e.props.task) return taskRow(els, $, e.props.task, e.props.text, state, e.props.task.id !== undefined && e.props.task.id in records)
-      return peerRow(els, $, e.props.from?.name ?? 'agent', e.props.text, openState, e.viewport?.columns ?? 80)
+      if (e.props.task) {
+        const { id, toolUseId } = e.props.task
+        if (toolUseId !== undefined) await watchRow($, [toolUseId])
+        const records = id === undefined ? {} : await agentsOf($, [id])
+        return taskRow(els, $, e.props.task, e.props.text, id !== undefined && id in records)
+      }
+      return peerRow(els, e.props.from?.name ?? 'agent', e.props.text, await rowFolds($, e.requestId), e.viewport?.columns ?? 80)
     }
     if (e.surface !== 'terminal' || e.props.origin.kind !== 'composer') {
       return next(e)
     }
     const els = $.ui.resolve(e)
     const { Box, Text, Image } = els
-    const [face, known, kind, openState, remote, byEngine] = await Promise.all([
-      read($, surface), read($, images), read($, graphics), read($, open), read($, herdrRemote), read($, engineThumbnails),
-    ])
+    if (!isReady) await ready($)
+    const { face, kind, remote, byEngine } = rowLook ?? (await readLook($))
     // iTerm2 는 전체 화면 그리기에서만 그린다(엔진 기본 화면은 줄마다 그림을 다시 보내야 해서 alt 글자).
     // herdr 원격 클라이언트(foot 등)가 붙어 있으면 그림이 버려져 썸네일 자리가 비고 모서리 칸이 빠져 위·아래 줄이
     // 짧아지므로, 그동안은 그림을 못 그리는 터미널처럼 글리프 모서리로 그리고 그림 알림은 엔진의 └ [Image #N] 줄에 맡긴다.
@@ -4790,6 +4960,11 @@ export const register: Register = (on, options) => {
     const drawThumbnails = canDraw && !(byEngine && e.viewport?.isFullscreen === true)
     const columns = e.viewport?.columns ?? 80
     const { text: typed, pastes } = splitPastes(e.props.text)
+    // 대부분의 말에는 이미지도 붙여넣기도 없다: 있을 때만 읽는다.
+    const isPictured = drawThumbnails && hasImage(typed)
+    if (isPictured && imagesNow === null) imagesNow = await listImages($).catch(() => null)
+    const known = (isPictured && imagesNow) || {}
+    const folds = pastes.length > 0 ? await rowFolds($, e.requestId) : null
     const found = [...typed.matchAll(IMAGE_TOKEN)]
       .map(match => ({ number: match[1] ?? '', info: known[match[1] ?? ''] }))
       .filter((image): image is { number: string; info: ImageInfo } => drawThumbnails && image.info !== undefined)
@@ -4829,7 +5004,7 @@ export const register: Register = (on, options) => {
         )}
         {pastes.length > 0 && (
           <Box flexDirection="column" alignItems={edge}>
-            {pastes.map((body, index) => pasteChip(els, $, body, index, openState, columns, e.props.isExpanded, edge))}
+            {folds && pastes.map((body, index) => pasteChip(els, body, index, folds, columns, e.props.isExpanded, edge))}
           </Box>
         )}
         {text !== '' &&
@@ -4851,7 +5026,7 @@ export const register: Register = (on, options) => {
   on('ui.render', { plugin: 'desk-look', component: 'comments' }, async ($, e, next) => {
     const sent = readSent((e.props as { data?: unknown }).data)
     if (e.surface !== 'terminal' || sent.length === 0) return next(e)
-    return sentCommentsRow($.ui.resolve(e), $, e.requestId, sent, await read($, open), e.viewport?.columns ?? 80, edge)
+    return sentCommentsRow($.ui.resolve(e), e.requestId, sent, await rowFolds($, e.requestId), e.viewport?.columns ?? 80, edge)
   })
 
   // 어시스턴트 답변: 서명·불릿 없이 데스크톱 산문 스타일 마크다운.
@@ -4861,21 +5036,27 @@ export const register: Register = (on, options) => {
       return next(e)
     }
     const els = $.ui.resolve(e)
-    const [face, root] = await Promise.all([read($, surface), read($, linkRoot)])
+    if (!isReady) await ready($)
+    const { face, root } = rowLook ?? (await readLook($))
+    const text = e.props.text
     const columns = (e.viewport?.columns ?? 80) - 2
     const isLinked = root !== null && canLink(e.viewport)
-    if (isLinked) await linkable($, root, e.props.text).catch(() => undefined)
-
-    const names = isLinked ? codeNames(e.props.text).filter(name => namedFiles.get(`${root}/${name}`) === true).join() : ''
-    const key = [columns, face?.bubble ?? '', isLinked ? root : '', names, e.props.isFirstOfReply].join('\0')
-    return keptReply(e.props.text, key, () => next.signal.aborted, () => (
-      <els.Box flexDirection="column" marginTop={e.props.isFirstOfReply ? 1 : 0}>
-        {renderMarkdown(e.props.text, els, { ...COLORS, ...(face ? { codeBg: face.bubble } : {}) }, columns, {
-          ...(isLinked ? { fileHref: hrefIn(root) } : {}),
-          onCopy: (source, press) => void copyText($, source, press, 'code'),
-        })}
-      </els.Box>
-    ))
+    const kept = replies.get(text)
+    const names = kept?.names ?? codeNames(text)
+    if (isLinked && names.some(name => !namedFiles.has(`${root}/${name}`))) await linkable($, root, names).catch(() => undefined)
+    const key = [columns, face?.bubble ?? '', isLinked ? root : '', isLinked ? names.filter(name => namedFiles.get(`${root}/${name}`) === true).join() : '', e.props.isFirstOfReply].join('\0')
+    if (kept?.key === key) {
+      keepReply(text, kept)
+      return kept.tree
+    }
+    const tree = renderMarkdown(text, els, { ...COLORS, ...(face ? { codeBg: face.bubble } : {}) }, columns, {
+      marginTop: e.props.isFirstOfReply ? 1 : 0,
+      ...(isLinked ? { fileHref: hrefIn(root) } : {}),
+      onCopy: (source, press) => void copyText($, source, press, 'code'),
+    })
+    // 스트리밍 중인 글은 조각마다 달라 두지 않는다. 버려진 그리기의 $ 는 호출이 취소되므로, 그 $ 를 쥔 copy 버튼이 든 그림도(keptTree 와 같다).
+    if (!next.signal.aborted && (!inTurn || kept)) keepReply(text, { key, names, tree })
+    return tree
   })
 
   // 도구 호출 행. 묶음의 첫 행이 묶음 전체 한 줄을 그리고, 나머지 행은 비운다.
@@ -4885,19 +5066,22 @@ export const register: Register = (on, options) => {
       return next(e)
     }
     const els = $.ui.resolve(e)
-    const [state, openState, marks] = await Promise.all([rowRuns($, [e.props.tool_use_id]), read($, open), read($, notRun)])
-    const plan = planRow([e.props.tool_use_id], state)
+    const id = e.props.tool_use_id
+    if (!isReady) await ready($)
+    await watchRow($, [id])
+    const plan = planRow([id], currentRuns)
     if (plan.kind === 'hide') return <els.Box display="none" />
-    if (plan.kind === 'run') return runLine(els, $, plan.first, markNotRun(plan.calls, marks), openState, e.viewport?.columns ?? 80)
-    const own: RunCall = { ...asRunCall(e.props), ...(marks[e.props.tool_use_id] ? { isNotRun: true } : {}) }
+    const folds = await rowFolds($, id)
+    if (plan.kind === 'run') return runLine(els, $, plan.first, plan.calls, folds, e.viewport?.columns ?? 80)
+    const own = asRunCall(e.props)
     // 계획은 엔진이 준 결과에 계획 글이 없을 수 있어(결과 글만 남은 기록) 저장해 둔 요약을 먼저 쓴다.
     // 승인 직후엔 저장한 결과가 먼저 오고 이 행의 props 는 아직 실행 중일 수 있어, 상태도 저장한 쪽을 따른다.
-    const saved = isPlanTool(own.tool) ? state.calls[state.firstOf[own.tool_use_id] ?? '']?.find(item => item.tool_use_id === own.tool_use_id) : undefined
+    const saved = isPlanTool(own.tool) ? callOf(id) : undefined
     const call =
       saved && planOf(saved.output)
         ? { ...own, output: saved.output, isRunning: false, isErrored: own.isErrored || saved.isErrored, isInterrupted: own.isInterrupted || saved.isInterrupted }
         : own
-    return callLine(els, $, call, openState, e.viewport?.columns ?? 80)
+    return callLine(els, $, call, folds, e.viewport?.columns ?? 80)
   })
 
   // 데스크톱은 결과를 따로 그리지 않는다. 펼친 행 안에서 보여 준다.
@@ -4916,12 +5100,14 @@ export const register: Register = (on, options) => {
     }
     const els = $.ui.resolve(e)
     const ids = e.props.calls.map(call => call.tool_use_id).filter((id): id is string => id !== undefined)
-    const [state, openState, marks] = await Promise.all([rowRuns($, ids), read($, open), read($, notRun)])
-    const plan = planRow(ids, state)
+    if (!isReady) await ready($)
+    await watchRow($, ids)
+    const plan = planRow(ids, currentRuns)
     if (plan.kind === 'hide') return <els.Box display="none" />
-    if (plan.kind === 'run') return runLine(els, $, plan.first, markNotRun(plan.calls, marks), openState, e.viewport?.columns ?? 80)
-    if (hasOtherRows(e.props)) return next(e)
-    return runLine(els, $, e.requestId, markNotRun(e.props.calls.map(asRunCall), marks), openState, e.viewport?.columns ?? 80)
+    if (plan.kind === 'own' && hasOtherRows(e.props)) return next(e)
+    const folds = await rowFolds($, ids[0] ?? e.requestId)
+    if (plan.kind === 'run') return runLine(els, $, plan.first, plan.calls, folds, e.viewport?.columns ?? 80)
+    return runLine(els, $, e.requestId, e.props.calls.map(asRunCall), folds, e.viewport?.columns ?? 80)
   })
 
   // 진행 표시: 데스크톱의 "··· Running… 2m 29s". 클레이색 점 셋이 돌고, 경과 시간은 흐리게.
@@ -4945,17 +5131,15 @@ export const register: Register = (on, options) => {
     if (asked !== null || planUp !== null) return <Box display="none" />
     if (now - spinnerSeen > 2 * SPINNER_TICK + 1000) spinnerFallbackStart = now
     spinnerSeen = now
+    idleTicks = 0
     if (ticker === null) {
       ticker = $.clock.every(SPINNER_TICK, () => {
-        void (async () => {
-          const at = await $.clock.now()
-          if (at - spinnerSeen > 2000) {
-            ticker?.cancel()
-            ticker = null
-            return
-          }
-          await update($, tick, () => at)
-        })()
+        if (++idleTicks > IDLE_TICKS) {
+          ticker?.cancel()
+          ticker = null
+          return
+        }
+        void $.state.set({ plugin: 'desk-look', key: 'tick' }, ++tickCount).catch(() => undefined)
       })
     }
     const elapsed = now - (startedAt ?? spinnerFallbackStart)
@@ -5040,7 +5224,10 @@ export const register: Register = (on, options) => {
       return next(e)
     }
     const below = await next(e)
-    const [info, startedAt, planUp] = await Promise.all([read($, repo), read($, turnStartedAt), read($, planAsking)])
+    const [info, startedAt, planUp, used, pull, records, crons, notes, unread] = await Promise.all([
+      read($, repo), read($, turnStartedAt), read($, planAsking), read($, usage), showPr ? read($, pr) : null,
+      read($, agents), read($, scheduled), read($, lineComments), read($, slackUnread),
+    ])
     // desk-plan 의 계획 카드가 떠 있으면 그 카드가 띠를 차지한다(AbovePromptList 훅이 desk-plan 줄만 남긴다).
     if (planUp !== null) return below
     const els = $.ui.resolve(e)
@@ -5050,11 +5237,11 @@ export const register: Register = (on, options) => {
     const plan = startedAt === null ? await restBand($, els, e.props.bodyColumns) : null
     askBand = e.requestId
     const asked = await askCard($, els, e.props.bodyColumns, e.props.maxRows)
-    const meter = contextMeter(els, $, await read($, usage), chipMode)
-    const prState = showPr ? prChip(els, $, await read($, pr)) : null
-    const agentState = agentsChip(els, $, await read($, agents), (await read($, scheduled)).length)
-    const notesState = commentsChip(els, $, await read($, lineComments))
-    const slackState = slackChip(els, $, await read($, slackUnread))
+    const meter = contextMeter(els, $, used, chipMode)
+    const prState = pull ? prChip(els, $, pull) : null
+    const agentState = agentsChip(els, $, records, crons.length)
+    const notesState = commentsChip(els, $, notes)
+    const slackState = slackChip(els, $, unread)
     const extras = [notesState, agentState, slackState, prState, meter].filter((chip): chip is NonNullable<typeof chip> => chip !== null)
     const reserve = extras.reduce((sum, chip) => sum + chip.width + 1, 0)
     const repoChin = info === null ? null : await chinBand($, els, info, e.props.bodyColumns - reserve)
@@ -5104,7 +5291,8 @@ export const register: Register = (on, options) => {
     const engineLine = await next(e)
     if (e.surface !== 'terminal') return engineLine
     const { Box, Text, Button } = $.ui.resolve(e)
-    const waited = e.props.waitingFor && !e.props.isExpanded ? waitingRows($.ui.resolve(e), $, e.props.waitingFor.agents, await read($, agents), e.viewport?.columns ?? 80) : null
+    const waiting = e.props.waitingFor && !e.props.isExpanded ? e.props.waitingFor.agents : []
+    const waited = waiting.length > 0 ? waitingRows($.ui.resolve(e), $, waiting, await agentsOf($, waiting.map(agent => agent.id)), e.viewport?.columns ?? 80) : null
     const line = waited ? (
       <Box flexDirection="column">
         {engineLine}
@@ -5113,7 +5301,11 @@ export const register: Register = (on, options) => {
     ) : (
       engineLine
     )
-    const card = cardFor(await read($, turnCards), e.props.durationMs, e.requestId)
+    // 카드는 턴이 끝난 뒤에 생기니, 아직 없으면 생길 때 다시 그리게 구독한다. 한번 생긴 카드는 바뀌지 않는다.
+    if (!isReady) await ready($)
+    const early = cardFor(cards, e.props.durationMs, e.requestId)
+    if (!early) await read($, cardTick)
+    const card = early ?? cardFor(cards, e.props.durationMs, e.requestId)
     if (!card) return line
     const answer = card.text ?? ''
     // 데스크톱 답변 아래의 복사 버튼: 턴 끝 줄과 나란히, 오른쪽 끝에 흐리게. 그 줄이 위에 빈 줄을
@@ -5148,7 +5340,8 @@ export const register: Register = (on, options) => {
     )
     if (card.files.length === 0) return stats
     const key = `card-${card.durationMs}`
-    const isOpen = (await read($, open))[key] ?? false
+    const folds = card.files.length > CARD_ROWS ? await rowFolds($, e.requestId) : null
+    const isOpen = folds?.state[key] ?? false
     const added = card.files.reduce((sum, file) => sum + file.added, 0)
     const removed = card.files.reduce((sum, file) => sum + file.removed, 0)
     const shown = isOpen ? card.files : card.files.slice(0, CARD_ROWS)
@@ -5159,7 +5352,7 @@ export const register: Register = (on, options) => {
     // 파일 이름과 ± 칩은 누르면 diff 패널의 그 파일로. 그 사이 빈칸으로 칩을 오른쪽 끝에 맞춘다(테두리·여백 4칸).
     // 빈칸은 버튼 밖에 둔다: 줄 전체가 버튼이면 대화를 고르거나 누르다 빈 곳을 건드려도 변경 사항 탭이 앞으로 온다.
     // 마크다운 문서 줄은 이름 바로 오른쪽에 ◫(미리보기)를 둔다: 문서를 여는 버튼이라 ± 칩보다 이름에 붙는다. 네 칸은 틈 하나와 버튼 셋.
-    const face = await read($, surface)
+    const { face } = rowLook ?? (await readLook($))
     const fileRow = (file: TurnEdit) => {
       const chips = ` +${file.added}  −${file.removed} `
       const isDoc = isMarkdown(file.path)
@@ -5194,7 +5387,7 @@ export const register: Register = (on, options) => {
               plain
               dimColor
               label={isOpen ? 'Show less' : `Show ${hidden} more`}
-              onPress={() => toggle($, key)}
+              onPress={() => folds?.toggle(key)}
             />
           )}
         </Box>
@@ -5516,21 +5709,21 @@ export const register: Register = (on, options) => {
             <Box flexDirection="column" rowGap={1}>
               {shown.prompt !== '' && (
                 <Box flexDirection="column" borderStyle="round" borderColor={COLORS.border} paddingX={1}>
-                  {renderMarkdown(shown.prompt, els, COLORS, columns - 4)}
+                  {renderMarkdown(shown.prompt, els, COLORS, columns - 4, linked())}
                 </Box>
               )}
               {shown.items.length === 0 && <Text color={COLORS.muted}>{T.agentNoItems}</Text>}
               {shown.items.map((item, index) => (
                 <Box key={`agent-item-${index}`} flexDirection="column">
                   {item.kind === 'run'
-                    ? runLine(els, $, item.id, item.calls, openState, columns)
+                    ? runLine(els, $, item.id, item.calls, { state: openState, toggle: (key, shown) => void toggle($, key, shown) }, columns)
                     : item.kind === 'user'
                       ? (
                           <Box flexDirection="column" borderStyle="round" borderColor={COLORS.border} paddingX={1}>
-                            {renderMarkdown(item.text, els, COLORS, columns - 4)}
+                            {renderMarkdown(item.text, els, COLORS, columns - 4, linked())}
                           </Box>
                         )
-                      : renderMarkdown(item.text, els, COLORS, columns)}
+                      : renderMarkdown(item.text, els, COLORS, columns, linked())}
                 </Box>
               ))}
               {live && agent?.activity && <Text color={COLORS.clay}>{`${spinnerDots(now)} ${agent.activity}`}</Text>}
@@ -5541,11 +5734,12 @@ export const register: Register = (on, options) => {
       ))
     }
 
-    const { live, done } = orderAgents(records)
+    const { live, done, earlier } = orderAgents(records)
     const doneFolded = openState[DONE_FOLDED] ?? false
+    const earlierOpen = openState[EARLIER_OPEN] ?? false
     return paneJumps($, els, e, (
       <Box flexDirection="column" rowGap={1}>
-        {live.length === 0 && done.length === 0 && waiting.length === 0 && <Text color={COLORS.muted}>{Object.keys(records).length > 0 ? T.tasksAllCleared : T.noAgents}</Text>}
+        {live.length === 0 && done.length === 0 && waiting.length === 0 && (earlier.length === 0 || !earlierOpen) && <Text color={COLORS.muted}>{Object.values(records).some(agent => !agent.isEarlier) ? T.tasksAllCleared : T.noAgents}</Text>}
         {live.length > 0 && (
           <Box flexDirection="column">
             <Text color={COLORS.muted}>{T.agentsRunning}</Text>
@@ -5568,9 +5762,23 @@ export const register: Register = (on, options) => {
                 `${T.agentsDone} ${done.length}`,
                 <Text color={COLORS.muted}>{doneFolded ? ' ›' : ' ⌄'}</Text>,
               )}
-              <els.Button key="tasks-clear-done" plain dimColor hotkey="c" label={T.tasksClearDone} onPress={() => void update($, agents, records => dismissAgents(records))} />
+              <els.Button key="tasks-clear-done" plain dimColor hotkey="c" label={T.tasksClearDone} onPress={() => void updateAgents($, records => dismissAgents(records))} />
             </Box>
             {!doneFolded && done.map((item, index) => agentRow(els, $, item, live.length + index + 1, now, columns, openState, inView))}
+          </Box>
+        )}
+        {earlier.length > 0 && (
+          <Box flexDirection="column">
+            {/* 이어 연 세션: 다시 열기 전에 끝난 에이전트. 엔진 /tasks 처럼 접어 둔다. */}
+            <Box>
+              {rowButton(
+                els,
+                { key: 'tasks-earlier-fold', dimColor: true, onPress: () => toggle($, EARLIER_OPEN, earlierOpen) },
+                `${T.agentsEarlier} ${earlier.length}`,
+                <Text color={COLORS.muted}>{earlierOpen ? ' ⌄' : ' ›'}</Text>,
+              )}
+            </Box>
+            {earlierOpen && earlier.map((item, index) => agentRow(els, $, item, live.length + done.length + index + 1, now, columns, openState, inView))}
           </Box>
         )}
       </Box>

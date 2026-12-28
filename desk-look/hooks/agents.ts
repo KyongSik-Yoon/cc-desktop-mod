@@ -1,7 +1,7 @@
 import type { AgentInfo, ModelUsage, SessionMessage } from 'claude-code'
 
 import type { AgentDetail, AgentItem, AgentRecord } from '../types'
-import { computeRuns } from './runs'
+import { agentOf, computeRuns, isAgentTool, isFetchAgent } from './runs'
 import { T } from './i18n'
 
 // 상세에 남길 만큼: 최근 항목 AGENT_ITEMS 개, 글은 항목마다 TEXT_LIMIT 자.
@@ -76,7 +76,7 @@ export function mergeAgents(records: Readonly<Record<string, AgentRecord>>, list
       listed: true,
       // 한 번의 실행이 끝나도(turn.complete) 엔진이 아직 살아 있다고 하면 시간은 계속 간다.
       // 다시 돌기 시작하면(SendMessage 로 이어 받은 에이전트) 목록에서 뺀 것도 되돌린다.
-      ...(isEnded ? { endedAt: old?.endedAt ?? now, activity: undefined } : { endedAt: undefined, dismissed: undefined }),
+      ...(isEnded ? { endedAt: old?.endedAt ?? now, activity: undefined } : { endedAt: undefined, dismissed: undefined, isEarlier: undefined }),
     }
   }
   const present = new Set(list.map(info => info.id))
@@ -140,9 +140,49 @@ export function scheduleLabel(schedule: string, isRecurring: boolean): string {
 }
 
 // 목록 순서: 도는 것 먼저, 그 안에서는 늦게 시작한 것이 위. 목록에서 뺀 끝난 작업은 보이지 않는다.
-export function orderAgents(records: Readonly<Record<string, AgentRecord>>): { live: AgentRecord[]; done: AgentRecord[] } {
+// earlier 는 이어 연 세션에서 다시 열기 전에 돈 에이전트(earlierAgents).
+export function orderAgents(records: Readonly<Record<string, AgentRecord>>): { live: AgentRecord[]; done: AgentRecord[]; earlier: AgentRecord[] } {
   const all = Object.values(records).sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0))
-  return { live: all.filter(agent => isLive(agent.status)), done: all.filter(agent => !isLive(agent.status) && !agent.dismissed) }
+  const ended = all.filter(agent => !isLive(agent.status) && !agent.dismissed)
+  return { live: all.filter(agent => isLive(agent.status)), done: ended.filter(agent => !agent.isEarlier), earlier: ended.filter(agent => agent.isEarlier) }
+}
+
+// 이어 연 세션의 대화 기록에서 앞서 돈 에이전트를 되살린다(엔진 /tasks 의 "Earlier in this session"). 늦게 띄운 것이 앞.
+// 도구 결과에서 id·모델·쓴 양을, 뒤에 온 알림에서 끝난 상태를 읽는다. 시각은 기록에 없어 걸린 시간만 둔다.
+// 끝났다는 알림이 없는 백그라운드 에이전트는 그 세션과 함께 멈춘 것이다. 웹 페이지 읽기(web-fetch)는 도구 한 번으로 보이니 뺀다.
+export function earlierAgents(messages: ReadonlyArray<SessionMessage>): Record<string, AgentRecord> {
+  const found = new Map<string, AgentRecord>()
+  for (const message of messages) {
+    for (const use of message.toolUses) {
+      if (!isAgentTool(use.tool) || isFetchAgent(use.tool, use.input)) continue
+      const result = (typeof use.result === 'object' && use.result !== null ? use.result : {}) as Record<string, unknown>
+      const input = use.input as Record<string, unknown>
+      const text = (value: unknown) => (typeof value === 'string' && value !== '' ? value : undefined)
+      const id = text(result.agentId)
+      if (id === undefined) continue
+      const summary = agentOf(result)
+      const type = text(input.subagent_type) ?? summary?.type ?? 'general-purpose'
+      const name = text(input.name)
+      found.set(id, {
+        id,
+        description: text(input.description) ?? name ?? type,
+        type,
+        ...(name ? { name } : {}),
+        model: summary?.model,
+        status: result.status === 'completed' ? 'completed' : 'killed',
+        toolUses: summary?.toolUses ?? 0,
+        tokens: summary?.tokens,
+        durationMs: summary?.durationMs,
+        isEarlier: true,
+      })
+    }
+    if (message.role !== 'user' || !message.text.includes('<task-notification>')) continue
+    for (const { id, status, used } of parseNotices(message.text)) {
+      const agent = found.get(id)
+      if (agent) found.set(id, { ...agent, ...(status && !isLive(status) ? { status } : {}), ...used })
+    }
+  }
+  return Object.fromEntries([...found.values()].reverse().map(agent => [agent.id, agent]))
 }
 
 // 끝난 작업을 목록에서 뺀다(ids 를 안 주면 끝난 것 모두). 도는 작업은 그대로 둔다.
@@ -206,7 +246,7 @@ export function outputFileOf(text: unknown): string | undefined {
   return typeof text === 'string' ? /written to:?\s*(\S+\.output)\b/.exec(text)?.[1] : undefined
 }
 
-export type TaskNotice = { id: string; status?: string; outputFile?: string; summary?: string }
+export type TaskNotice = { id: string; status?: string; outputFile?: string; summary?: string; used?: Pick<AgentRecord, 'tokens' | 'durationMs'> & { toolUses?: number } }
 
 // 작업이 끝났다는 알림 글(<task-notification> 묶음, 여러 개일 수 있다)에서 id·상태·출력 파일·요약을 읽는다.
 // 모니터의 30분 만료는 <status> 없이 <event>[Monitor expired …]</event> 로만 알리므로 끝남(completed)으로 읽는다.
@@ -222,7 +262,10 @@ export function parseNotices(text: string): TaskNotice[] {
     const status = tag(block, 'status') ?? (event !== undefined && EXPIRED.test(event) ? 'completed' : undefined)
     const outputFile = tag(block, 'output-file')
     const summary = tag(block, 'summary')
-    return ids.map(id => ({ id, ...(status ? { status } : {}), ...(outputFile ? { outputFile } : {}), ...(summary ? { summary } : {}) }))
+    const count = (name: string) => (/^\d+$/.test(tag(block, name) ?? '') ? Number(tag(block, name)) : undefined)
+    const [tokens, toolUses, durationMs] = [count('subagent_tokens'), count('tool_uses'), count('duration_ms')]
+    const used = { ...(tokens !== undefined ? { tokens } : {}), ...(toolUses !== undefined ? { toolUses } : {}), ...(durationMs !== undefined ? { durationMs } : {}) }
+    return ids.map(id => ({ id, ...(status ? { status } : {}), ...(outputFile ? { outputFile } : {}), ...(summary ? { summary } : {}), ...(Object.keys(used).length > 0 ? { used } : {}) }))
   })
 }
 

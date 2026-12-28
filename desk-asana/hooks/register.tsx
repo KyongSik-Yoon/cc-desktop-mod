@@ -834,12 +834,9 @@ function paneJumps($: EngineInterface, els: Els, e: PaneSite, tree: unknown) {
   return withJumps(els, tree, e, { toEnd: T.jumpEnd, toStart: T.jumpStart, scroll: to => void scrollPane($, { in: e.requestId, to }) })
 }
 
-// 플러그인이 패널 창을 옮기는 곳은 모두 이것으로: 누름 밖에서 옮긴 창은 엔진이 다시 그리지 않아(2.1.318)
-// 위치 막대(jumps.tsx)가 옛 자리에 남으므로, 옮겼으면 다시 그린다.
-async function scrollPane($: EngineInterface, args: UiScrollArgs) {
-  const moved = await $.ui.scroll(args).catch(() => ({ deny: 'failed' }))
-  if (moved.deny === undefined) $.ui.invalidate('ui.render')
-  return moved
+// 패널 창을 옮긴다. 옮긴 창은 엔진이 다시 그린다(누름 밖에서도, 2.1.358 실측). 못 옮기면 던지지 않고 deny 로 알린다.
+function scrollPane($: EngineInterface, args: UiScrollArgs): Promise<{ deny?: string }> {
+  return $.ui.scroll(args).catch(() => ({ deny: 'failed' }))
 }
 
 export const register: Register = (on, options) => {

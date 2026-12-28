@@ -24,12 +24,14 @@ export type Inline =
   | { kind: 'code'; text: string }
   | { kind: 'bold' | 'italic' | 'strike'; children: Inline[] }
   | { kind: 'link'; href: string; children: Inline[] }
+  | { kind: 'image'; href: string; alt: string }
 
 type Align = 'left' | 'center' | 'right'
 
 export type Block =
   | { kind: 'heading'; level: number; text: string }
-  | { kind: 'paragraph'; text: string }
+  // isRaw: HTML 블록. 태그도 줄바꿈도 쓴 그대로 보인다(엔진과 같다)
+  | { kind: 'paragraph'; text: string; isRaw?: true }
   // indented: 펜스 없이 네 칸 들여 쓴 코드(명령 출력의 들여 쓴 줄도 이렇게 읽히니 마크다운 판정에는 넣지 않는다)
   | { kind: 'code'; language?: string; source: string; indented?: true }
   | { kind: 'table'; header: string[]; align: Align[]; rows: string[][] }
@@ -57,6 +59,22 @@ export function cellWidth(text: string): number {
   return width
 }
 
+// 폭이 터미널마다 갈릴 수 있는 글자(조합 이모지, 기호, 제어 글자). cellWidth 가 한 칸으로 셌어도 두 칸일 수 있다.
+const UNSURE = /[^\x20-\x7e\u00a1-\u00ac\u00ae-\u02ff\u0370-\u04ff\u2010-\u2027\u2190-\u2193\u2500-\u257f\u3000-\u30ff\u3130-\u318f\u4e00-\u9fff\uac00-\ud7a3\uff01-\uff5e]/gu
+const unsureCells = (text: string) => text.match(UNSURE)?.length ?? 0
+
+// 이어진 글자 조각을 하나로 모은다.
+function joined(parts: (string | JSX.Element)[]): (string | JSX.Element)[] {
+  const out: (string | JSX.Element)[] = []
+  for (const part of parts) {
+    const last = out.at(-1)
+    if (part === '') continue
+    if (typeof part === 'string' && typeof last === 'string') out[out.length - 1] = last + part
+    else out.push(part)
+  }
+  return out
+}
+
 const MARKDOWN_FENCE = /^(markdown|md)$/i
 
 // 엔진 Code 는 빈 줄을 높이 0 으로 그려 빼먹는다. 빈 줄을 공백 한 칸으로 넘긴다.
@@ -70,7 +88,7 @@ const BULLETS = ['•', '◦', '▪']
 const CODE_MIN_WIDTH = 24
 const COPY_LABEL = ' ⧉ copy '
 
-// 블록 구조는 marked(엔진 바이너리에도 들어 있는 파서)의 Lexer 로 읽고, 인라인은 아래 parseInline 이 맡는다.
+// 블록도 인라인(parseInline)도 marked(엔진 바이너리에도 들어 있는 파서)의 Lexer 로 읽는다.
 // breaks 는 채팅 글용: 문단 안의 줄바꿈을 그대로 둔다(GFM 의 breaks). 아니면 CommonMark 처럼 한 칸으로 잇는다.
 // 목록이 많은 8 KB 글이 1.4ms 쯤 걸려 예전 손 파서(0.1ms)보다 느리다. 같은 글을 스크롤·다시 그리기마다 또 읽지 않게
 // 최근에 쓴 결과를 둔다. 개수가 아니라 글 길이 합계로 자른다: 긴 대화 전체가 들어가고, 큰 미리보기 글 몇 개로 메모리가
@@ -96,9 +114,17 @@ export function parseBlocks(markdown: string, breaks = false): Block[] {
   return blocks
 }
 
-// 채팅 글은 펜스 없이 붙여 넣은 코드가 많아 breaks 면 줄 앞 들여쓰기를 남긴다.
-const joinLines = (text: string, breaks: boolean) =>
-  breaks ? text.split('\n').map(line => line.trimEnd()).join('\n') : text.split('\n').map(line => line.trim()).join(' ')
+// 채팅 글은 펜스 없이 붙여 넣은 코드가 많아 breaks 면 줄 앞 들여쓰기를 남긴다. 아니면 줄 끝의 빈칸 둘이나 \\ 만 줄을 바꾼다.
+const HARD_BREAK = / {2,}$|(?<!\\)(?:\\\\)*\\$/
+const joinLines = (text: string, breaks: boolean) => {
+  const lines = text.split('\n')
+  if (breaks) return lines.map(line => line.trimEnd()).join('\n')
+  return lines.reduce((sum, line, index) => {
+    const before = lines[index - 1]
+    if (before === undefined) return line.trim()
+    return HARD_BREAK.test(before) ? `${sum.replace(/\\$/, '')}\n${line.trim()}` : `${sum} ${line.trim()}`
+  }, '')
+}
 
 function splitRow(line: string): string[] {
   const trimmed = line.trim().replace(/^\|/, '').replace(/\|$/, '')
@@ -193,8 +219,11 @@ function toBlocks(tokens: Token[], breaks: boolean, line = 0): Block[] {
         })
         break
       }
+      case 'html':
+        if (token.raw.trim() !== '') blocks.push({ kind: 'paragraph', text: token.raw.trim(), isRaw: true })
+        break
       default:
-        // html 블록·참조 정의([1]: 주소) 등: 원문을 문단으로(예전과 같다). 인라인이 참조 링크를 모르니 정의라도 보이게.
+        // 참조 정의([1]: 주소) 등: 원문을 문단으로. 인라인이 참조 링크를 모르니 정의라도 보이게.
         if (token.raw.trim() !== '') blocks.push({ kind: 'paragraph', text: joinLines(token.raw.trim(), breaks) })
     }
     const made = blocks[count]
@@ -221,9 +250,6 @@ export function noteLines(markdown: string): Lines[] {
 
 const headLines = (markdown: string, body: string) => newlines(markdown.replace(/\r\n?/g, '\n')) - newlines(body.replace(/\r\n?/g, '\n'))
 
-// \ 뒤 문장부호는 글자 그대로(CommonMark). 링크 글자에도 \] 가 들어갈 수 있다.
-const INLINE = /\\([!-/:-@[-`{-~])|`([^`]+)`|\*\*(.+?)\*\*|__(.+?)__|~~(.+?)~~|\*([^*\s][^*]*?)\*|\[((?:\\.|[^\]\\])+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|<(https?:\/\/[^>\s]+)>|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/
-
 // 따옴표·괄호 안의 외톨이 \ 는 이스케이프가 아니라 글자다: "\" (\) [\]. 엔진(2.1.311)과 같은 조건으로,
 // 여는 쪽이 글자·숫자에 붙었거나, 닫는 쪽 뒤에 글자가 이어지거나, 여는 쪽이 다른 토큰 바로 뒤면 이스케이프로 읽는다.
 const WRAP_OPEN: Record<string, string> = { '"': '"', "'": "'", ')': '(', ']': '[', '}': '{', '>': '<' }
@@ -238,35 +264,80 @@ function keepsBackslash(close: string, after: string, pieces: Piece[]): boolean 
   return last.raw !== open || before === undefined || before.kind === 'kept'
 }
 
-export function parseInline(text: string, inLink = false): Inline[] {
+// 인라인 문법이 있을 만한 글인지. 대부분의 표 칸과 짧은 글에는 없어, 그런 글은 파서를 거치지 않는다.
+const MARKED = /[\\`*_~[<@]|&#|https?:|www\./
+const inlineLexer = new Lexer({ gfm: true })
+// 최근에 읽은 글. 표는 칸마다 폭을 재고 그리느라 같은 글을 서너 번 읽고, 스트리밍은 조각마다 답변 전체를 다시 그린다.
+const inlines = new Map<string, Inline[]>()
+const INLINE_CHARS = 500_000
+let inlineChars = 0
+
+export function parseInline(text: string): Inline[] {
+  if (!MARKED.test(text)) return text === '' ? [] : [{ kind: 'text', text }]
+  const known = inlines.get(text)
+  if (known) return known
+  // 닫지 않은 <a> 가 다음 글까지 링크 안으로 치지 않게 되돌린다.
+  inlineLexer.state.inLink = inlineLexer.state.inRawBlock = false
+  const nodes = toInlines(inlineLexer.inlineTokens(text), false)
+  inlines.set(text, nodes)
+  inlineChars += text.length
+  for (const old of inlines.keys()) {
+    if (inlineChars <= INLINE_CHARS || inlines.size === 1) break
+    inlines.delete(old)
+    inlineChars -= old.length
+  }
+  return nodes
+}
+
+function toInlines(tokens: Token[], inLink: boolean): Inline[] {
   const out: Inline[] = []
   const pieces: Piece[] = []
-  let rest = text
-  while (rest.length > 0) {
-    const match = INLINE.exec(rest)
-    if (!match) {
-      out.push({ kind: 'text', text: rest })
-      break
+  const say = (text: string) => {
+    const last = out.at(-1)
+    if (last?.kind === 'text') last.text += text
+    else if (text !== '') out.push({ kind: 'text', text })
+  }
+  for (const [index, token] of tokens.entries()) {
+    let kind: Piece['kind'] = 'other'
+    const inner = (within = inLink) => toInlines(token.tokens ?? [], within)
+    switch (token.type) {
+      case 'escape': {
+        const isKept = !inLink && keepsBackslash(token.raw.slice(1), tokens.slice(index + 1).map(item => item.raw).join(''), pieces)
+        if (isKept) kind = 'kept'
+        say(isKept ? token.raw : (token.text ?? ''))
+        break
+      }
+      case 'codespan':
+        out.push({ kind: 'code', text: token.text ?? '' })
+        break
+      case 'strong':
+        out.push({ kind: 'bold', children: inner() })
+        break
+      case 'em':
+        out.push({ kind: 'italic', children: inner() })
+        break
+      case 'del':
+        // 물결 하나(약 ~20개 ~ 30개)는 지운 글이 아니라 글자다.
+        if (token.raw.startsWith('~~')) out.push({ kind: 'strike', children: inner() })
+        else say(token.raw)
+        break
+      case 'br':
+        say('\n')
+        break
+      case 'link':
+        out.push({ kind: 'link', href: token.href, children: inner(true) })
+        break
+      case 'image':
+        out.push({ kind: 'image', href: token.href, alt: token.text ?? '' })
+        break
+      case 'text':
+        kind = 'text'
+        say(token.text ?? '')
+        break
+      default:
+        say(token.raw)
     }
-    if (match.index > 0) {
-      out.push({ kind: 'text', text: rest.slice(0, match.index) })
-      pieces.push({ kind: 'text', raw: rest.slice(0, match.index) })
-    }
-    const [whole, escaped, code, bold1, bold2, strike, italic, linkText, linkHref, angleUrl, bareUrl] = match
-    const isKept = escaped !== undefined && !inLink && keepsBackslash(escaped, rest.slice(match.index + whole.length), pieces)
-    pieces.push({ kind: isKept ? 'kept' : 'other', raw: whole })
-    if (isKept) out.push({ kind: 'text', text: whole })
-    else if (escaped !== undefined) out.push({ kind: 'text', text: escaped })
-    else if (code !== undefined) out.push({ kind: 'code', text: code })
-    else if (bold1 !== undefined || bold2 !== undefined) out.push({ kind: 'bold', children: parseInline(bold1 ?? bold2 ?? '', inLink) })
-    else if (strike !== undefined) out.push({ kind: 'strike', children: parseInline(strike, inLink) })
-    else if (italic !== undefined) out.push({ kind: 'italic', children: parseInline(italic, inLink) })
-    else if (linkText !== undefined && linkHref !== undefined) out.push({ kind: 'link', href: linkHref, children: parseInline(linkText, true) })
-    else {
-      const url = angleUrl ?? bareUrl ?? whole
-      out.push({ kind: 'link', href: url, children: [{ kind: 'text', text: url }] })
-    }
-    rest = rest.slice(match.index + whole.length)
+    pieces.push({ kind, raw: token.raw })
   }
   return out
 }
@@ -286,43 +357,26 @@ export function fileUrl(cwd: string, path: string, line?: string): string {
   return `file://${full.split('/').map(encodeURIComponent).join('/')}${line ? `#L${line}` : ''}`
 }
 
-// 엔진 Link 는 줄이 넘어가면 첫 줄에만 걸린다(2.1.302). 주소가 곧 글자인 링크는 한 줄에 들어가게
-// 가운데를 줄여 그린다: 줄바꿈은 단어 단위라 이 길이면 통째로 다음 줄로 넘어간다.
-const URL_LABEL = 40
 const isUrl = (text: string) => /^https?:\/\/\S+$/.test(text)
 
-export function urlLabel(url: string): string {
-  if (cellWidth(url) <= URL_LABEL) return url
-  const bare = url.replace(/^https?:\/\//, '')
-  return bare.length <= URL_LABEL ? bare : `${bare.slice(0, 24)}…${bare.slice(-15)}`
-}
-
-// 링크의 글자가 주소 그대로면 줄인 문구를 돌려준다.
-function linkLabel(node: Extract<Inline, { kind: 'link' }>): string | null {
-  const [only] = node.children
-  return node.children.length === 1 && only?.kind === 'text' && only.text === node.href && isUrl(node.href) ? urlLabel(node.href) : null
-}
+// 터미널에서 글자로만 적는 것(아니면 null). 엔진과 같다: 그림은 설명과 주소로, 메일은 누를 수 없는 주소로.
+const plainOf = (node: Inline): string | null =>
+  node.kind === 'text' || node.kind === 'code'
+    ? node.text
+    : node.kind === 'image'
+      ? node.alt === '' ? node.href : `${node.alt} (${node.href})`
+      : node.kind === 'link' && node.href.startsWith('mailto:') ? node.href.slice('mailto:'.length) : null
 
 // 그려질 칸 수. 바탕을 칠한 인라인 코드는 앞뒤 공백 한 칸씩이 더 붙는다.
 export function inlineWidth(nodes: Inline[], codePadding: number): number {
-  return nodes.reduce(
-    (sum, node) =>
-      sum +
-      (node.kind === 'text'
-        ? cellWidth(node.text)
-        : node.kind === 'code'
-          ? cellWidth(isUrl(node.text) ? urlLabel(node.text) : node.text) + codePadding * 2
-          : node.kind === 'link' && linkLabel(node) !== null
-            ? cellWidth(linkLabel(node) ?? '')
-            : inlineWidth(node.children, codePadding)),
-    0,
-  )
+  return nodes.reduce((sum, node) => {
+    const text = plainOf(node)
+    return sum + (text !== null ? cellWidth(text) + (node.kind === 'code' ? codePadding * 2 : 0) : 'children' in node ? inlineWidth(node.children, codePadding) : 0)
+  }, 0)
 }
 
 export function plainText(nodes: Inline[]): string {
-  return nodes
-    .map(node => (node.kind === 'text' || node.kind === 'code' ? node.text : plainText(node.children)))
-    .join('')
+  return nodes.map(node => plainOf(node) ?? ('children' in node ? plainText(node.children) : '')).join('')
 }
 
 // 표 열 너비: 자연 너비가 들어가면 그대로, 넘치면 좁은 열은 지키고 넓은 열부터 줄인다.
@@ -369,6 +423,13 @@ export const ALERTS: Record<string, { title: string; color: string }> = {
   CAUTION: { title: '✕ Caution', color: 'error' },
 }
 
+// GitHub 알림(> [!NOTE] 등)이면 제목·색과 첫 줄을 뺀 글.
+function alertOf(block: Extract<Block, { kind: 'quote' }>): { title: string; color: string; body: string } | null {
+  const mark = ALERT.exec(block.raw)
+  const style = mark ? ALERTS[(mark[1] ?? '').toUpperCase()] : undefined
+  return mark && style ? { ...style, body: block.raw.slice(mark[0].length) } : null
+}
+
 // 파일 맨 앞의 YAML front matter(--- … ---)를 떼어 낸다. 키: 값 줄만 모으고, 닫는 줄이 없으면 본문 그대로.
 export function splitFrontMatter(markdown: string): { fields: [string, string][]; body: string } {
   const lines = markdown.replace(/\r\n?/g, '\n').split('\n')
@@ -385,10 +446,10 @@ export function splitFrontMatter(markdown: string): { fields: [string, string][]
 
 // onCopy 가 있으면 코드 블록 오른쪽 위 모서리 옆에 늘 흐린 "⧉ copy" 버튼을 단다(hover 는 포인터가 있어야 해서 키보드·폰에선 못 본다).
 // document 는 파일 한 편을 읽는 패널용: 제목 단계를 색·밑줄로 나누고 front matter 를 흐린 머리로 접는다.
-// breaks 는 채팅 글(Slack)용: 한 줄 바꿈도 줄을 바꾼다. cards 는 좁은 패널용: 낱말이 잘릴 만큼 칸이 좁아지는 표를 행마다 카드로.
-// notes 는 document 에서만 쓴다.
+// breaks: 한 줄 바꿈도 줄을 바꾼다. 정하지 않으면 엔진처럼 대화의 글은 바꾸고, 문서(document)는 CommonMark 대로 잇는다. cards 는 좁은 패널용: 낱말이 잘릴 만큼 칸이 좁아지는 표를 행마다 카드로.
+// notes 는 document 에서만, marginTop 은 document 가 아닐 때만 쓴다.
 // fileHref 는 글 속 파일 경로를 누르면 열 주소(null 이면 글자 그대로). 없으면 경로를 찾지 않는다.
-export type MarkdownOptions = { fileHref?: (path: string, line?: string) => string | null; onCopy?: (source: string, press: UiPressArgument) => void; document?: boolean; breaks?: boolean; cards?: boolean; notes?: MarkdownNotes }
+export type MarkdownOptions = { marginTop?: number; fileHref?: (path: string, line?: string) => string | null; onCopy?: (source: string, press: UiPressArgument) => void; document?: boolean; breaks?: boolean; cards?: boolean; notes?: MarkdownNotes }
 
 // 그려진 문서에 줄 댓글: 덩어리마다 왼쪽 여백(NOTE_GUTTER 칸)에 mark 를(고른 것이 아니면 포인터를 올린 동안만), 덩어리 바로 밑에 below 의 행들을 문서 폭으로 둔다.
 // lines 는 문서 원문의 줄 범위, width 는 문서가 실제로 받는 폭. below 가 있는 덩어리는 창 밖이어도 그린다(쓰던 입력칸이 사라지지 않게).
@@ -403,6 +464,7 @@ export type MarkdownView = PaneSpan & { top: number; heights: Map<string, number
 export function renderMarkdown(markdown: string, els: Els, colors: Palette, columns: number, options: MarkdownOptions = {}) {
   const { Box, Text, Code, Link, Button } = els
   const codePadding = colors.codeBg ? 1 : 0
+  const breaks = options.breaks ?? !options.document
 
   const fileHref = options.fileHref
   // 글 속 경로마다 Link 로 나눈다. 대부분의 글에는 경로가 없으니 / 가 없으면 그대로 둔다.
@@ -434,11 +496,13 @@ export function renderMarkdown(markdown: string, els: Els, colors: Palette, colu
       switch (node.kind) {
         case 'text':
           return inLink ? node.text : withPaths(node.text)
+        case 'image':
+          return plainOf(node) ?? ''
         case 'code': {
           // 백틱 안 주소도 누를 수 있게(엔진 Markdown 처럼).
           // 글자는 바탕이 있든 없든 code 색(테마 강조색). 본문색이면 회색 칩만 남아 화면 전체가 단색으로 보였다.
           const path = inLink ? null : codeHref(node.text)
-          const text = isUrl(node.text) ? <Link href={node.text}>{urlLabel(node.text)}</Link> : path !== null ? <Link href={path}>{node.text}</Link> : node.text
+          const text = isUrl(node.text) ? <Link href={node.text}>{node.text}</Link> : path !== null ? <Link href={path}>{node.text}</Link> : node.text
           return colors.codeBg ? (
             <Text color={colors.code} backgroundColor={colors.codeBg}>
               {' '}
@@ -455,9 +519,10 @@ export function renderMarkdown(markdown: string, els: Els, colors: Palette, colu
         case 'strike':
           return <Text strikethrough>{inline(node.children, k, inLink)}</Text>
         case 'link':
+          if (node.href.startsWith('mailto:')) return plainOf(node) ?? ''
           return (
             <Text color={colors.link} underline>
-              <Link href={node.href}>{linkLabel(node) ?? inline(node.children, k, true)}</Link>
+              <Link href={node.href}>{inline(node.children, k, true)}</Link>
             </Text>
           )
       }
@@ -469,47 +534,86 @@ export function renderMarkdown(markdown: string, els: Els, colors: Palette, colu
     </Text>
   )
 
+  // 덩어리들을 세로로 쌓은 상자. 띄우기는 자식마다 상자로 감싸지 않고 부모의 rowGap 으로 준다: 대화를 굴리면 엔진이 화면
+  // 가장자리의 답변마다 트리를 통째로 다시 받아 재므로, 요소 수가 곧 굴리기 비용이다. 더 띄울 덩어리만 상자로 감싼다.
+  type Spaced = { gap: number; node: JSX.Element }
+  const stack = (list: Spaced[], props: Record<string, unknown> = {}, floating?: JSX.Element) => {
+    const base = list.length > 1 ? Math.min(...list.slice(1).map(item => item.gap)) : 0
+    return (
+      <Box flexDirection="column" {...(base > 0 ? { rowGap: base } : {})} {...props}>
+        {floating}
+        {list.map(({ gap, node }, index) =>
+          index === 0 || gap === base ? (
+            node
+          ) : (
+            <Box marginTop={gap - base} flexDirection="column">
+              {node}
+            </Box>
+          ),
+        )}
+      </Box>
+    )
+  }
+
   const table = (block: Extract<Block, { kind: 'table' }>, key: string, room: number) => {
     const count = Math.max(block.header.length, ...block.rows.map(row => row.length))
-    const cell = (row: string[], index: number) => row[index] ?? ''
-    const natural = Array.from({ length: count }, (_, index) =>
-      Math.max(
-        1,
-        inlineWidth(parseInline(cell(block.header, index)), codePadding),
-        ...block.rows.map(row => inlineWidth(parseInline(cell(row, index)), codePadding)),
-      ),
+    // 칸마다 한 번만 읽고 잰다.
+    const grid = [block.header, ...block.rows].map(row =>
+      Array.from({ length: count }, (_, index) => {
+        const nodes = parseInline(row[index] ?? '')
+        return { nodes, width: inlineWidth(nodes, codePadding) }
+      }),
     )
-    // 데스크톱 메시지 열처럼 폭을 채우되, 아주 넓은 터미널에서 늘어지지 않게 100칸에서 멈춘다.
+    const natural = Array.from({ length: count }, (_, index) => Math.max(1, ...grid.map(row => row[index]?.width ?? 0)))
     // 데스크톱 메시지 열처럼 폭을 채우되, 아주 넓은 터미널에서 늘어지지 않게 100칸에서 멈춘다.
     const widths = columnWidths(natural, Math.min(room, 100) - 2, true)
     // cards: 칸이 그 칸의 가장 긴 낱말보다 좁아지면 낱말이 쪼개져 못 읽으니 행마다 카드로 그린다.
     if (options.cards) {
-      const longest = Array.from({ length: count }, (_, index) =>
-        Math.max(0, ...[block.header, ...block.rows].flatMap(row => plainText(parseInline(cell(row, index))).split(/\s+/).map(cellWidth))),
-      )
+      const longest = Array.from({ length: count }, (_, index) => Math.max(0, ...grid.flatMap(row => plainText(row[index]?.nodes ?? []).split(/\s+/).map(cellWidth))))
       if (widths.some((width, index) => width < (longest[index] ?? 0))) return cards(block, key, room)
     }
     const inner = widths.reduce((sum, width) => sum + width + 2, 0)
-    const justify = (index: number) =>
-      block.align[index] === 'right' ? 'flex-end' : block.align[index] === 'center' ? 'center' : 'flex-start'
-    const row = (cells: string[], rowKey: string, isHeader: boolean) => (
-      <Box flexDirection="row">
-        {widths.map((width, index) => (
-          <Box width={width + 2} paddingX={1} justifyContent={justify(index)}>
-            {prose(cell(cells, index), `${rowKey}.${index}`, isHeader ? { weight: 'semibold' } : {})}
-          </Box>
-        ))}
-      </Box>
-    )
+    type Cells = (typeof grid)[number]
+    const wraps = (cells: Cells) => widths.some((width, index) => (cells[index]?.width ?? 0) > width)
+    const row = (cells: Cells, rowKey: string, isHeader: boolean) => {
+      const weight = isHeader ? { weight: 'semibold' as const } : {}
+      // 칸이 모두 한 줄에 들고 폭이 확실한 글자뿐이면 행을 빈칸으로 맞춘 글 한 줄로 그린다(칸마다 상자와 글이면 요소가 행 × 열 × 2).
+      if (!wraps(cells) && !cells.some(cell => unsureCells(plainText(cell.nodes)) > 0)) {
+        return (
+          <Text color={colors.text} wrap="truncate-end" {...weight}>
+            {joined(
+              widths.flatMap((width, index) => {
+                const { nodes, width: taken } = cells[index] ?? { nodes: [], width: 0 }
+                const free = width - taken
+                const left = block.align[index] === 'right' ? free : block.align[index] === 'center' ? Math.floor(free / 2) : 0
+                return [' '.repeat(left + 1), ...inline(nodes, `${rowKey}.${index}`), ' '.repeat(free - left + 1)]
+              }),
+            )}
+          </Text>
+        )
+      }
+      return (
+        <Box flexDirection="row">
+          {widths.map((width, index) => (
+            <Box width={width + 2} paddingX={1} justifyContent={block.align[index] === 'right' ? 'flex-end' : block.align[index] === 'center' ? 'center' : 'flex-start'}>
+              <Text color={colors.text} {...weight}>
+                {inline(cells[index]?.nodes ?? [], `${rowKey}.${index}`)}
+              </Text>
+            </Box>
+          ))}
+        </Box>
+      )
+    }
     const rule = (char: string) => <Text color={colors.border}>{char.repeat(inner)}</Text>
+    const [head = [], ...body] = grid
     // 행 사이 줄은 접히는 행이 있을 때만, 점선으로 긋는다. 한 줄짜리 행뿐이면 줄 없이도 행이 갈리고, 줄마다 그으면 표 높이가 두 배가 된다.
-    const wraps = block.rows.some(cells => widths.some((width, index) => inlineWidth(parseInline(cell(cells, index)), codePadding) > width))
+    const isRuled = body.some(wraps)
 
     return (
       <Box flexDirection="column" alignSelf="flex-start" borderStyle="round" borderColor={colors.border}>
-        {row(block.header, `${key}.h`, true)}
+        {row(head, `${key}.h`, true)}
         {rule('─')}
-        {block.rows.flatMap((cells, index) => [...(wraps && index > 0 ? [rule('┈')] : []), row(cells, `${key}.${index}`, false)])}
+        {body.flatMap((cells, index) => [...(isRuled && index > 0 ? [rule('┈')] : []), row(cells, `${key}.${index}`, false)])}
       </Box>
     )
   }
@@ -539,37 +643,73 @@ export function renderMarkdown(markdown: string, els: Els, colors: Palette, colu
     )
   }
 
-  const blocks = (list: Block[], key: string, room: number, tone?: string, depth = 0): JSX.Element[] =>
-    list.map((_, index) => drawBlock(list, index, key, room, tone, depth))
+  const blocks = (list: Block[], key: string, room: number, tone?: string, depth = 0): Spaced[] =>
+    list.map((block, index) => ({ gap: gapOf(list, index, tone, depth), node: drawBlock(block, `${key}.${index}`, room, tone, depth) }))
 
-  // 둘레를 보고 띄우므로(첫 덩어리·앞 문단) 덩어리 하나를 목록과 자리로 받는다.
-  const drawBlock = (list: Block[], index: number, key: string, room: number, tone: string | undefined, depth: number): JSX.Element => {
-    const block = list[index] as Block
-    const k = `${key}.${index}`
-    // 목록 항목 안에서 글 바로 뒤 코드 블록은 붙인다: 테두리가 이미 띄우고, 블록 뒤 다음 항목도 붙으니 위아래가 같아진다.
-    const gap = index === 0 || (depth > 0 && block.kind === 'code' && list[index - 1]?.kind === 'paragraph') ? 0 : 1
+  // 덩어리 위에 비울 줄. 목록 항목 안에서 글 바로 뒤 코드 블록은 붙인다: 테두리가 이미 띄우고, 블록 뒤 다음 항목도 붙으니 위아래가 같아진다.
+  // 하위 목록도 글 바로 밑에 붙인다. 문서의 제목은 한 줄 더 띄워 절이 갈리게 한다.
+  // 막대만 보이는 인용은 엔진이 위아래 테두리 자리를 빈 줄로 남기니, 그 줄이 곧 간격이다.
+  const isBar = (block: Block | undefined) => block?.kind === 'quote' && alertOf(block) === null
+  const gapOf = (list: Block[], index: number, tone: string | undefined, depth: number): number => {
+    const kind = list[index]?.kind
+    if (index === 0) return 0
+    if (depth > 0 && (kind === 'code' || kind === 'list') && list[index - 1]?.kind === 'paragraph') return 0
+    const gap = kind === 'heading' && options.document && !tone ? 2 : 1
+    return isBar(list[index]) || isBar(list[index - 1]) ? gap - 1 : gap
+  }
+
+  // 항목이 모두 한 줄에 드는 목록(하위 목록까지)은 글 하나로 그린다. 항목마다 상자 셋과 글 둘이던 것이다.
+  // 접히는 항목은 접힌 줄을 글머리 뒤에 맞춰야 하고 글 말고 다른 덩어리는 글로 못 그리니, 그런 항목이면 null.
+  const itemLines = (item: Extract<Block, { kind: 'list' }>['items'][number], marker: string, key: string, room: number, tone: string | undefined, depth: number, indent: number): (string | JSX.Element)[] | null => {
+    const lead = [' '.repeat(indent), <Text color={colors.muted}>{`${marker} `}</Text>]
+    const [first, ...rest] = item.blocks
+    if (first === undefined) return lead
+    if (first.kind !== 'paragraph' || first.isRaw || rest.some(block => block.kind !== 'list')) return null
+    const nodes = parseInline(first.text)
+    const plain = plainText(nodes)
+    const left = indent + cellWidth(marker) + 1
+    if (/[\x00-\x1f]/.test(plain) || left + inlineWidth(nodes, codePadding) + unsureCells(plain) > room) return null
+    const out = [...lead, ...inline(nodes, `${key}.0`)]
+    for (const [index, block] of rest.entries()) {
+      if (block.kind !== 'list') return null
+      const below = listLines(block, `${key}.${index + 1}`, room, tone, depth + 1, left)
+      if (below === null) return null
+      out.push('\n', ...below)
+    }
+    return out
+  }
+  const markerOf = (block: Extract<Block, { kind: 'list' }>, n: number, depth: number) => (block.ordered ? (block.items[n]?.marker ?? '') : (BULLETS[depth % BULLETS.length] ?? '•'))
+  const listLines = (block: Extract<Block, { kind: 'list' }>, key: string, room: number, tone: string | undefined, depth: number, indent: number): (string | JSX.Element)[] | null => {
+    const out: (string | JSX.Element)[] = []
+    for (const [n, item] of block.items.entries()) {
+      const lines = itemLines(item, markerOf(block, n, depth), `${key}.${n}`, room, tone, depth, indent)
+      if (lines === null) return null
+      if (n > 0) out.push('\n')
+      out.push(...lines)
+    }
+    return out
+  }
+
+  const drawBlock = (block: Block, k: string, room: number, tone: string | undefined, depth: number): JSX.Element => {
     const toned = tone ? { color: tone } : {}
     switch (block.kind) {
       case 'heading':
-        // 문서: H1 은 강조색, H1·H2 는 아래에 가로줄. 위는 한 줄 더 띄워 절이 갈리게 한다.
+        // 문서: H1 은 강조색, H1·H2 는 아래에 가로줄.
         if (options.document && !tone) {
-          const underline = block.level <= 2
+          const title = prose(block.text, k, { weight: 'semibold', ...(block.level === 1 ? { color: colors.accent } : {}) })
+          if (block.level > 2) return title
           return (
-            <Box marginTop={index === 0 ? 0 : 2} flexDirection="column">
-              {prose(block.text, k, { weight: 'semibold', ...(block.level === 1 ? { color: colors.accent } : {}) })}
-              {underline && <Text color={colors.border}>{'─'.repeat(Math.max(4, Math.min(room, 100)))}</Text>}
+            <Box flexDirection="column">
+              {title}
+              <Text color={colors.border}>{'─'.repeat(Math.max(4, Math.min(room, 100)))}</Text>
             </Box>
           )
         }
-        return <Box marginTop={gap}>{prose(block.text, k, { weight: 'semibold', ...toned })}</Box>
+        return prose(block.text, k, { weight: 'semibold', ...toned })
       case 'paragraph':
-        return <Box marginTop={gap}>{prose(block.text, k, toned)}</Box>
+        return block.isRaw ? <Text color={tone ?? colors.text}>{block.text}</Text> : prose(block.text, k, toned)
       case 'rule':
-        return (
-          <Box marginTop={gap}>
-            <Text color={colors.border}>{'─'.repeat(Math.max(4, Math.min(room, 80)))}</Text>
-          </Box>
-        )
+        return <Text color={colors.border}>{'─'.repeat(Math.max(4, Math.min(room, 80)))}</Text>
       // mermaid 는 박스 문자 그림으로 그린다(lovely-mermaid). 폭이 모자라거나 못 그리는 문법이면 코드 블록으로.
       case 'code':
         if (block.language === 'mermaid') {
@@ -577,7 +717,7 @@ export function renderMarkdown(markdown: string, els: Els, colors: Palette, colu
           if (diagram !== null && diagram.width + 6 <= room) {
             const tone = { border: colors.muted, line: colors.muted, arrow: colors.accent, label: colors.muted, text: colors.text }
             return (
-              <Box marginTop={gap} flexDirection="column" alignSelf="flex-start" borderStyle="round" borderColor={colors.border} paddingX={2} paddingY={1}>
+              <Box flexDirection="column" alignSelf="flex-start" borderStyle="round" borderColor={colors.border} paddingX={2} paddingY={1}>
                 {diagram.rows.map(row => (
                   <Text wrap="truncate-end">
                     {row.length === 0
@@ -611,71 +751,73 @@ export function renderMarkdown(markdown: string, els: Els, colors: Palette, colu
               ? limit
               : undefined
             : Math.min(limit, Math.max(CODE_MIN_WIDTH, Math.max(0, ...block.source.split('\n').map(cellWidth)) + 4))
-          const fit = width === undefined ? {} : ({ alignSelf: 'flex-start', width } as const)
-          const code = (
-            <Box flexDirection="column" borderStyle="round" borderColor={colors.border} paddingX={1} {...fit}>
-              {MARKDOWN_FENCE.test(block.language ?? '') ? (
-                // 톤을 넘겨 인용 안이면 흐리게, 문서 모드여도 바깥 문서의 절 모양(강조색·밑줄)을 쓰지 않게 한다.
-                blocks(parseBlocks(block.source, options.breaks), k, (width ?? room) - 4, tone ?? colors.text)
-              ) : (
-                <Code source={codeSource(block.source)} language={block.language} wrap="wrap" />
-              )}
+          const box = { alignSelf: 'flex-start', borderStyle: 'round', borderColor: colors.border, paddingX: 1, ...(width === undefined ? {} : { width }) } as const
+          // 톤을 넘겨 인용 안이면 흐리게, 문서 모드여도 바깥 문서의 절 모양(강조색·밑줄)을 쓰지 않게 한다.
+          const code = MARKDOWN_FENCE.test(block.language ?? '') ? (
+            stack(blocks(parseBlocks(block.source, breaks), k, (width ?? room) - 4, tone ?? colors.text), box)
+          ) : (
+            <Box flexDirection="column" {...box}>
+              <Code source={codeSource(block.source)} language={block.language} wrap="wrap" />
             </Box>
           )
-          if (!onCopy) return <Box marginTop={gap}>{code}</Box>
+          if (!onCopy) return code
           // 버튼은 흐름 안, 상자 오른쪽 위 모서리 옆(데스크톱도 오른쪽에 버튼 자리를 비워 둔다). 위 테두리에 절대 위치로 얹으면
           // 대화를 굴려 테두리가 화면 위로 나갈 때 엔진이 버튼을 첫 보이는 줄의 코드 위에 겹쳐 그린다(2.1.322 실측).
           return (
-            <Box key={`code${k}`} marginTop={gap} flexDirection="row" alignItems="flex-start">
+            <Box key={`code${k}`} flexDirection="row" alignItems="flex-start">
               {code}
               <Button key={`copy${k}`} plain dimColor label={COPY_LABEL} onPress={press => onCopy(block.source, press)} />
             </Box>
           )
         }
       case 'table':
-        return <Box marginTop={gap}>{table(block, k, room)}</Box>
+        return table(block, k, room)
       case 'quote':
         // GitHub 알림(> [!NOTE] 등): 종류 색 테두리 + 제목 줄.
         {
-          const alert = ALERT.exec(block.raw)
-          const style = alert ? ALERTS[(alert[1] ?? '').toUpperCase()] : undefined
-          if (alert && style) {
+          const alert = alertOf(block)
+          if (alert) {
             return (
-              <Box marginTop={gap} flexDirection="column" borderStyle="round" borderColor={style.color} paddingX={1}>
-                <Text color={style.color} weight="semibold">
-                  {style.title}
+              <Box flexDirection="column" borderStyle="round" borderColor={alert.color} paddingX={1}>
+                <Text color={alert.color} weight="semibold">
+                  {alert.title}
                 </Text>
-                {blocks(parseBlocks(block.raw.slice(alert[0].length), options.breaks), k, room - 4)}
+                {stack(blocks(parseBlocks(alert.body, breaks), k, room - 4))}
               </Box>
             )
           }
         }
-        return (
-          <Box marginTop={gap} borderStyle="quote" borderColor={colors.border} paddingLeft={1} flexDirection="column">
-            {blocks(block.blocks, k, room - 2, colors.muted)}
-          </Box>
-        )
+        return stack(blocks(block.blocks, k, room - 2, colors.muted), { borderStyle: 'quote', borderColor: colors.border, paddingLeft: 1 })
+      // 글머리는 깊이마다 •◦▪. 이어진 한 줄 항목들은 글 하나로 모은다.
       case 'list': {
-        // 하위 목록은 글 바로 밑에 붙인다(빈 줄 없이). 글머리는 깊이마다 •◦▪.
-        const tight = depth > 0 && list[index - 1]?.kind === 'paragraph'
-        return (
-          <Box marginTop={tight ? 0 : gap} flexDirection="column">
-            {block.items.map((item, n) => {
-              const marker = block.ordered ? item.marker : (BULLETS[depth % BULLETS.length] ?? '•')
-              const width = cellWidth(marker) + 1
-              // 글머리는 띄워 두고 본문은 왼쪽 여백만 준다(room 어림값에 기대지 않고 부모 폭을 그대로 쓴다).
-              // 빈 항목은 한 줄을 차지해야 글머리가 다음 항목 글머리와 겹치지 않는다.
-              return (
-                <Box flexDirection="column" paddingLeft={width}>
-                  <Box position="absolute" top={0} left={0}>
-                    <Text color={colors.muted}>{marker}</Text>
-                  </Box>
-                  {item.blocks.length === 0 ? <Text> </Text> : blocks(item.blocks, `${k}.${n}`, room - width, tone, depth + 1)}
-                </Box>
-              )
-            })}
-          </Box>
-        )
+        const out: JSX.Element[] = []
+        let lines: (string | JSX.Element)[] = []
+        const flush = () => {
+          if (lines.length > 0) out.push(<Text color={tone ?? colors.text}>{joined(lines)}</Text>)
+          lines = []
+        }
+        block.items.forEach((item, n) => {
+          const marker = markerOf(block, n, depth)
+          const flat = itemLines(item, marker, `${k}.${n}`, room, tone, depth, 0)
+          if (flat) {
+            lines.push(...(lines.length > 0 ? ['\n'] : []), ...flat)
+            return
+          }
+          flush()
+          const width = cellWidth(marker) + 1
+          // 글머리는 띄워 두고 본문은 왼쪽 여백만 준다(room 어림값에 기대지 않고 부모 폭을 그대로 쓴다).
+          out.push(
+            stack(
+              blocks(item.blocks, `${k}.${n}`, room - width, tone, depth + 1),
+              { paddingLeft: width },
+              <Box position="absolute" top={0} left={0}>
+                <Text color={colors.muted}>{marker}</Text>
+              </Box>,
+            ),
+          )
+        })
+        flush()
+        return out.length === 1 && out[0] ? out[0] : <Box flexDirection="column">{out}</Box>
       }
     }
   }
@@ -683,17 +825,17 @@ export function renderMarkdown(markdown: string, els: Els, colors: Palette, colu
   // 댓글을 다는 문서는 덩어리를 한 줄로 늘어놓는다: 목록 항목도 상자를 겹치지 않고 들여쓴 만큼 왼쪽을 비운 덩어리가 된다.
   // 그래야 항목 밑 입력칸이 문서 폭을 다 쓰고(엔진은 칸 글을 패널 폭으로 접는다), 목록 안에서도 보이는 덩어리만 그릴 수 있다.
   // 문서 왼쪽 끝에 떠 있는 상자(position absolute)로 두면 굴릴 때 엔진이 그 글자를 다른 줄 위에 남긴다(2.1.354 실측).
-  type Piece = { key: string; block: Block | undefined; indent: number; lead: string; gap: number; draw: () => JSX.Element }
+  type Piece = { key: string; block: Block | undefined; indent: number; lead: string; gap: number; above: number; draw: () => JSX.Element }
   const flat = (list: Block[], key: string, room: number, depth: number, indent: number): Piece[] =>
     list.flatMap((block, index): Piece[] => {
       const k = `${key}.${index}`
-      if (block.kind !== 'list') return [{ key: k, block, indent, lead: '', gap: 0, draw: () => drawBlock(list, index, key, room, undefined, depth) }]
-      const above = index === 0 || (depth > 0 && list[index - 1]?.kind === 'paragraph') ? 0 : 1
+      const above = gapOf(list, index, undefined, depth)
+      if (block.kind !== 'list') return [{ key: k, block, indent, lead: '', gap: 0, above, draw: () => drawBlock(block, k, room, undefined, depth) }]
       return block.items.flatMap((item, n) => {
-        const marker = block.ordered ? item.marker : (BULLETS[depth % BULLETS.length] ?? '•')
+        const marker = markerOf(block, n, depth)
         const width = cellWidth(marker) + 1
         const inner = flat(item.blocks, `${k}.${n}`, room - width, depth + 1, indent + width)
-        const [first = { key: `${k}.${n}`, block: undefined, indent: indent + width, lead: '', gap: 0, draw: () => <Text> </Text> }, ...rest] = inner
+        const [first = { key: `${k}.${n}`, block: undefined, indent: indent + width, lead: '', gap: 0, above: 0, draw: () => <Text> </Text> }, ...rest] = inner
         // 항목이 바로 하위 목록으로 시작하면(- - 글) 글머리 둘이 한 줄에 선다.
         const lead = `${marker} ${first.lead}`
         return [{ ...first, lead, gap: first.gap + (n === 0 ? above : 0) }, ...rest]
@@ -706,8 +848,6 @@ export function renderMarkdown(markdown: string, els: Els, colors: Palette, colu
     let row = top
     let blank = 0
     const draw = (piece: Piece, lines: Lines | undefined) => {
-      const node = piece.draw()
-      const above = (node as { props?: { marginTop?: number } }).props?.marginTop ?? 0
       const left = NOTE_GUTTER + piece.indent
       // 요소 수가 곧 스크롤 비용이라 상자는 꼭 필요한 곳에만 둔다. mark 는 NOTE_GUTTER 칸을 채운다.
       // 자리는 줄 상자의 안쪽 여백이 지키고, mark 상자는 제 폭만큼 왼쪽으로 당겨 나고 들어도 글이 밀리지 않는다.
@@ -716,13 +856,13 @@ export function renderMarkdown(markdown: string, els: Els, colors: Palette, colu
       return (
         <Box key={`row-${piece.key}`} marginTop={piece.gap} paddingLeft={NOTE_GUTTER} flexDirection="row">
           {mark && (
-            <Box marginLeft={-NOTE_GUTTER} marginTop={above} flexShrink={0} {...(mark.isPicked ? {} : { display: 'none', hover: { display: 'flex' } })}>
+            <Box marginLeft={-NOTE_GUTTER} marginTop={piece.above} flexShrink={0} {...(mark.isPicked ? {} : { display: 'none', hover: { display: 'flex' } })}>
               {mark.node}
             </Box>
           )}
           {piece.indent > 0 && <Text color={colors.muted}>{' '.repeat(Math.max(0, piece.indent - cellWidth(piece.lead))) + piece.lead}</Text>}
-          <Box width={width - left} flexShrink={0} flexDirection="column">
-            {node}
+          <Box width={width - left} marginTop={piece.above} flexShrink={0} flexDirection="column">
+            {piece.draw()}
           </Box>
         </Box>
       )
@@ -765,12 +905,13 @@ export function renderMarkdown(markdown: string, els: Els, colors: Palette, colu
   const notes = options.document ? options.notes : undefined
   const room = Math.max(20, columns - (notes ? NOTE_GUTTER : 0))
   if (!options.document) {
-    return <Box flexDirection="column">{blocks(parseBlocks(markdown, options.breaks), 'md', room)}</Box>
+    return stack(blocks(parseBlocks(markdown, breaks), 'md', room), options.marginTop ? { marginTop: options.marginTop } : {})
   }
   const { fields, body } = splitFrontMatter(markdown)
   const keyWidth = Math.max(0, ...fields.map(([name]) => cellWidth(name)))
   const list = parseBlocks(body)
   const top = (notes?.view?.top ?? 0) + (fields.length > 0 ? fields.length + 3 : 0)
+  if (fields.length === 0 && !notes) return stack(blocks(list, 'md', room))
   return (
     <Box flexDirection="column">
       {fields.length > 0 && (
@@ -783,7 +924,7 @@ export function renderMarkdown(markdown: string, els: Els, colors: Palette, colu
           ))}
         </Box>
       )}
-      {notes ? annotated(notes, flat(list, 'md', room, 0, 0), headLines(markdown, body), top) : blocks(list, 'md', room)}
+      {notes ? annotated(notes, flat(list, 'md', room, 0, 0), headLines(markdown, body), top) : stack(blocks(list, 'md', room))}
     </Box>
   )
 }

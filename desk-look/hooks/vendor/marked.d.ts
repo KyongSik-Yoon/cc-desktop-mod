@@ -5,4 +5,7 @@ export class Lexer {
   lex(src: string): Token[]
   // 블록 토큰만(인라인 토큰을 만들지 않는다)
   blockTokens(src: string): Token[]
+  // 글 하나의 인라인 토큰
+  inlineTokens(src: string): Token[]
+  state: { inLink: boolean; inRawBlock: boolean }
 }

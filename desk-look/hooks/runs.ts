@@ -185,6 +185,21 @@ export function computeRuns(messages: ReadonlyArray<SessionMessage>): Runs {
   return { firstOf, calls }
 }
 
+// 엔진은 지난 턴에 읽은 파일의 내용을 기록에서 비운다(2.1.358 실측: 턴이 끝난 뒤 다시 읽으면 Read 결과가 빈 글). 이미 아는 출력은
+// 지킨다: 아니면 지난 Read 줄을 펼쳤을 때 빈 칸이 나오고, 턴이 끝날 때마다 지난 묶음이 모두 바뀐 것으로 보인다.
+export function keepOutputs(next: Runs, known: Runs): Runs {
+  const calls = { ...next.calls }
+  for (const [head, list] of Object.entries(next.calls)) {
+    const before = known.calls[head]
+    if (!before || !list.some(call => call.output === '')) continue
+    calls[head] = list.map(call => {
+      const output = call.output === '' ? before.find(item => item.tool_use_id === call.tool_use_id)?.output : undefined
+      return output ? { ...call, output } : call
+    })
+  }
+  return { firstOf: next.firstOf, calls }
+}
+
 // 스트림에서 막 온 도구 호출이 들어갈 묶음. computeRuns 와 같은 규칙: 열린 묶음과 종류가 같으면 이어 붙고,
 // 아니면(계획은 늘) 새 묶음을 연다. 답 글이나 프롬프트가 끼면 부르는 쪽이 cursor 를 null 로 닫는다.
 export type RunCursor = { first: string; kind: RunKind } | null
@@ -211,7 +226,7 @@ export function withPredicted(runs: Runs, predicted: ReadonlyArray<PredictedCall
   return { firstOf, calls }
 }
 
-// 묶음을 호출 id 마다의 행 몫으로 나눈다: 첫 호출은 묶음 전체의 호출을, 나머지는 첫 호출 id 만.
+// 묶음을 호출 id 마다의 행 몫으로 나눈다: 첫 호출은 묶음 전체의 호출을, 나머지는 첫 호출 id 만. 무엇이 바뀌었는지 이 몫으로 견준다.
 export function rowsOf(runs: Runs): Map<string, RunRow> {
   const rows = new Map<string, RunRow>()
   for (const [id, first] of Object.entries(runs.firstOf)) if (id !== first) rows.set(id, { first })
@@ -219,20 +234,8 @@ export function rowsOf(runs: Runs): Map<string, RunRow> {
   return rows
 }
 
-// 행이 읽은 몫(자기 것, 묶음 첫 호출이 다르면 그것도)을 planRow 가 받는 Runs 로 되붙인다.
-export function runsFrom(rows: ReadonlyArray<readonly [string, RunRow | null]>): Runs {
-  const firstOf: Record<string, string> = {}
-  const calls: Record<string, RunCall[]> = {}
-  for (const [id, row] of rows) {
-    if (!row) continue
-    firstOf[id] = row.first
-    if (row.calls) calls[row.first] = row.calls
-  }
-  return { firstOf, calls }
-}
-
 // 턴 동안 기록을 다시 읽지 않고 호출 하나를 고친다(입력은 기록에 붙은 assistant 메시지에서, 결과는 tool.call 에서).
-export type CallPatch = Partial<Pick<RunCall, 'input' | 'output' | 'isRunning' | 'isErrored' | 'isInterrupted'>>
+export type CallPatch = Partial<Pick<RunCall, 'input' | 'output' | 'isRunning' | 'isErrored' | 'isInterrupted' | 'isNotRun'>>
 
 // 호출 하나를 고친 묶음. 그 호출이 묶음에 없으면 null.
 export function patchCall(runs: Runs, id: string, patch: CallPatch): Runs | null {
